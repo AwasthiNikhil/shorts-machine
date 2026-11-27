@@ -156,6 +156,8 @@ credited in the description, and publishing rights are theirs to sort out.
 Videos made of voiced scenes rather than one narration. `FORMATS` maps a channel's `video_type` (also the video's
 `origin`) to (make function, where its parts are in meta, its scene list, its renderer, fewest parts). `run` and `auto`
 on such a channel call the make function with the Make box's text ("" = a random channel topic, or today's date).
+With no input (`run`, `auto`) they take the top ideabank idea first (`make_from_ideabank()`: its ref, title and brief; used up
+as "made into EP N"), else the least recently used channel topic (`random_topic()`, `data/topics_used.json`).
 Shared: `make_format()` (row, produce, score), `produce_format()` (also what `rerender` and "Copy to channel" run),
 `voice_scenes()` (each line voiced on its own and trimmed, quiet after it, a tick per second or a chime; writes
 `voice.wav`, returns scene times), `render_scenes()` (frame = the format's `draw(scene, t)` plus the progress bar),

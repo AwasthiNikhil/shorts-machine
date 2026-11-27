@@ -4597,8 +4597,31 @@ def clips_channel():
 
 
 def random_topic():
+    """The channel topic used least recently (never used first, ties at random), so topics take turns; remembered in
+    the channel's data/topics_used.json."""
     import random
-    return random.choice(channel_topics())
+    f, topics = DB.parent / "topics_used.json", channel_topics()
+    used = json.loads(f.read_text()) if f.exists() else {}
+    t = min(random.sample(topics, len(topics)), key=lambda x: used.get(x, 0))
+    f.write_text(json.dumps(used | {t: time.time()}))
+    return t
+
+
+def make_from_ideabank(con, fallback=""):
+    """A quiz/guess/top… channel: make the top idea in the ideabank (a topic, or a quiz you wrote and saved), with its
+    title and brief; it is used up once the video is made. No idea: `fallback` ("" = the next channel topic)."""
+    global BRIEF, FIXED_TITLE
+    row = con.execute(f"select pageid, title, ref, brief from pages where status='queued' {QUEUE_ORDER} limit 1").fetchone()
+    if not row:
+        return FORMATS[BRAND["video_type"]][0](con, fallback)
+    print(f"from the ideabank: {row['title']}")
+    if row["brief"] and not (BRIEF or FIXED_TITLE):
+        b = json.loads(row["brief"])
+        BRIEF, FIXED_TITLE = b.get("brief", ""), b.get("title", "")
+    pid = FORMATS[BRAND["video_type"]][0](con, row["ref"] or row["title"])
+    ep = con.execute("select ep from pages where pageid=?", (pid,)).fetchone()["ep"]
+    upsert(con, row["pageid"], status="skipped", reason=f"made into EP {ep:03d}")
+    return pid
 
 
 def schedule_settings():
@@ -4811,7 +4834,7 @@ def auto(con, dry_run=False):
         if clips_channel():
             pid = make_clips(con, sch["fallback_arg"] or random_topic(), draft=False)  # nobody is there to pick clips
         elif BRAND.get("video_type") in FORMATS:
-            pid = FORMATS[BRAND["video_type"]][0](con, sch["fallback_arg"])
+            pid = make_from_ideabank(con, sch["fallback_arg"])
         elif row:
             pid = row["pageid"]
         elif not sch["fallback_arg"]:  # nothing set for empty runs: your topics and what's trending in them
@@ -5658,7 +5681,7 @@ def main():
         if getattr(args, "upload", False):
             upload_pending(con, args.publish_at)
     elif args.cmd == "run" and BRAND.get("video_type") in FORMATS:
-        FORMATS[BRAND["video_type"]][0](con, args.input or "")
+        FORMATS[BRAND["video_type"]][0](con, args.input) if args.input else make_from_ideabank(con)
         if getattr(args, "upload", False):
             upload_pending(con, args.publish_at)
     elif args.cmd == "run":
