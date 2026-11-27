@@ -3565,6 +3565,13 @@ test themselves, without claiming anything about the answers.
 Reply as JSON: {{"topic": "...", "title": "..."}}"""
 
 
+def quiz_text(quiz, topic=""):
+    """Meta quiz entries -> the Make-box text own_quiz() reads back (so Remake makes the same quiz)."""
+    return (f"Topic: {topic}\n\n" if topic else "") + "\n\n".join(  # the topic first: own_quiz takes lines before the questions
+        f"Q: {q['question']}\n" + "\n".join(f"{'ABC'[j]}) {o}" for j, o in enumerate(q["options"]))
+        + f"\nAnswer: {'ABC'[q['options'].index(q['answer'])]}" for q in quiz)
+
+
 def own_quiz(text):
     """Questions the creator wrote, from text like
         Q: Which planet is the biggest?      (or "1." / "Q1:")
@@ -5441,6 +5448,7 @@ def selftest():
     q, rest = own_quiz("Space\nQ: Biggest planet?\nA) Mars\nB) Jupiter *\nC) Venus\n2. Closest star?\n- Sun\n- Sirius\n- Vega\nAnswer: A")
     assert rest == "Space" and [x["answer"] for x in q] == ["Jupiter", "Sun"] and q[1]["options"] == ["Sun", "Sirius", "Vega"], q
     assert own_quiz("why is the sky blue") == ([], "why is the sky blue")
+    assert own_quiz(parse_brief(quiz_text(q, "space"))[0]) == (q, "space")
     q, _ = own_quiz("Q: Closest to the Sun?\nA) Earth B) Mercury \\* C) Mars\nQ: Blue planet?\nA) Uranus\nB) Earth*\nC) Mars")
     assert [(x["options"], x["answer"]) for x in q] == [(["Earth", "Mercury", "Mars"], "Mercury"), (["Uranus", "Earth", "Mars"], "Earth")], q
     assert parse_brief("why do cats purr") == ("why do cats purr", "", "")

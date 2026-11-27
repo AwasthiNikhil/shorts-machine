@@ -172,7 +172,9 @@ the quiz keeps its parts in meta `items` (name, text, image if any), edited in t
   The creator can write the questions instead (`own_quiz()`: `Q:` lines, three options `A)`/`-`, the answer marked `*` or
   `Answer: B`; options may share a line): no research or checks, credited "Questions by <channel>". Its topic is the
   box's other text (or `Topic:`), else the writer names it and a title from the questions (`OWN_QUIZ_PROMPT`); the
-  row's `ref` keeps the whole text so Remake makes the same quiz.
+  row's `ref` keeps the whole text so Remake makes the same quiz (`quiz_text()` writes it back after an edit).
+  "Write a quiz" in the Make box (`quizWriter()`, shares `quizForm()` with the editor; "Paste" goes through
+  `POST /api/quiz_parse`) builds that text and runs `run`. The editor also changes the topic (`article_title`, hashtags).
   The studio edits questions, options and the answer (`quizEditor`/`wireQuiz`, `POST /api/quiz`, then `rerender`); a
   changed or added question loses its quote and is shown as the owner's own.
 - **guess** (`make_guess`): the model lists well-known examples of the topic as Wikipedia titles; each is used only if

@@ -352,7 +352,7 @@ def placed(t):
 
 
 def meta_summary(pid, m):
-    return dict(yt_title=m["title"], script=m["script"], shape=m.get("shape") or ("long" if m.get("origin") == "essay" else "short"), brief=m.get("brief", ""), fixed_title=m.get("fixed_title", ""), yt_description=m["yt_description"], potential_info=m.get("potential"),
+    return dict(yt_title=m["title"], script=m["script"], shape=m.get("shape") or ("long" if m.get("origin") == "essay" else "short"), topic=m.get("article_title", ""), brief=m.get("brief", ""), fixed_title=m.get("fixed_title", ""), yt_description=m["yt_description"], potential_info=m.get("potential"),
                      narration=m.get("narration", "kokoro"), music=m.get("music", "brand"), music_volume=m.get("music_volume"),
                      ai=m.get("ai") or m.get("gemini"),
                      audio_credits=m.get("audio_credits") or {}, quiz=m.get("quiz") or [], badges=m.get("badges", True), stale=bool(m.get("stale")),
@@ -727,6 +727,14 @@ class H(BaseHTTPRequestHandler):
                 rw.clips_usage(m)
                 for t in audio:
                     rw.media_used(t["path"], m["pageid"], "used", m["title"], m["ep"])
+            elif self.path == "/api/quiz_parse":  # body: {"text"} -> the questions in it, for the quiz writer's "Paste"
+                try:
+                    quiz, rest = rw.own_quiz(rw.parse_brief(str(body.get("text", "")))[0])
+                except SystemExit as e:
+                    raise ValueError(str(e)) from None
+                if not quiz:
+                    raise ValueError("no questions found: start each with Q: and give three options")
+                return self.send(200, {"quiz": quiz, "topic": rest})
             elif self.path == "/api/quiz":  # body: {"pageid", "title", "quiz": [{"question", "options": [3], "answer"}]}; client then runs rerender
                 meta = rw.WORK / str(int(body["pageid"])) / "meta.json"
                 m = json.loads(meta.read_text())
@@ -741,8 +749,14 @@ class H(BaseHTTPRequestHandler):
                 title = str(body.get("title", "")).strip()
                 if not 0 < len(title) <= 100 or not 1 <= len(quiz) <= 80:
                     raise ValueError("give it a title (up to 100 characters) and 1 to 80 questions")
-                m.update(title=title, quiz=quiz)
+                topic = re.sub(r"\s+", " ", str(body.get("topic") or m.get("article_title") or "")).strip()[:60]
+                if topic and topic != m.get("article_title"):  # hashtags follow the topic
+                    m["tags"] = [w for w in re.findall(r"[a-z0-9]+", topic.lower()) if len(w) > 3][:5]
+                m.update(title=title, quiz=quiz, article_title=topic or m.get("article_title", ""))
                 meta.write_text(json.dumps(m, indent=2))
+                if str(m.get("credit", "")).startswith("Questions by"):  # the creator's own quiz: Remake makes this one again
+                    with rw.db() as con:
+                        rw.upsert(con, int(body["pageid"]), ref=rw.quiz_text(quiz, topic))
             elif self.path == "/api/items":  # body: {"pageid", "title", "items": [{"i": its place before, "name", "text"}]}; client then runs rerender
                 meta = rw.WORK / str(int(body["pageid"])) / "meta.json"
                 m = json.loads(meta.read_text())
