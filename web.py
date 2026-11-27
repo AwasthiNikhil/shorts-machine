@@ -3,7 +3,7 @@
 Runs the same rw.py commands as the CLI in a subprocess and streams their output.
 Bound to localhost only; POSTs require an X-RW header so other websites can't trigger jobs.
 """
-import json, os, re, shlex, shutil, signal, subprocess, sys, threading, urllib.parse, urllib.request, webbrowser
+import json, os, re, shlex, shutil, signal, subprocess, sys, threading, time, urllib.parse, urllib.request, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -177,6 +177,18 @@ def workspaces():
                                                      for f in sorted((rw.ROOT / "workspaces").glob("*/brand.json"))]
 
 
+def stop_job(proc, hard=False):
+    """Stop a job and everything it started: Ctrl-C to its process group (Mac, Linux), Ctrl-Break and then taskkill on
+    Windows; hard = no more asking."""
+    if rw.WIN:
+        if hard:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True)
+        else:
+            proc.send_signal(signal.CTRL_BREAK_EVENT)
+    else:
+        os.killpg(proc.pid, signal.SIGKILL if hard else signal.SIGINT)
+
+
 def switch_workspace(body):
     """Open another channel ({"slug"}) or start a new one ({"name"}), then restart the studio on it: rw.py reads its
     paths and brand once at import, so a fresh process is the simple, safe way to change them."""
@@ -196,8 +208,11 @@ def switch_workspace(body):
         raise ValueError("no such channel")
     rw.ACTIVE_FILE.write_text(slug)
     os.environ["RW_WORKSPACE"] = slug
-    again = [sys.executable, "-W", "ignore", str(rw.ROOT / "rw.py"), "web", "--no-open", "--port", str(PORT)]
-    threading.Timer(0.3, lambda: os.execv(sys.executable, again)).start()  # after this request has been answered
+    again = [sys.executable, *(["-X", "utf8"] if rw.WIN else []), "-W", "ignore", str(rw.ROOT / "rw.py"), "web", "--no-open", "--port", str(PORT)]
+    if rw.WIN:  # os.execv doesn't quote arguments on Windows (a folder with a space breaks it): start anew, then leave
+        threading.Timer(0.3, lambda: (subprocess.Popen(again, cwd=rw.ROOT), os._exit(0))).start()
+    else:
+        threading.Timer(0.3, lambda: os.execv(sys.executable, again)).start()  # after this request has been answered
 
 
 NOISE = re.compile(r"Redirects are currently not supported|warn\(|HF_TOKEN|torch/|WeightNorm|dropout option|MallocStackLogging")
@@ -212,10 +227,10 @@ def start(cmd):
     with lock:
         if job["proc"] and job["proc"].poll() is None:
             raise RuntimeError("a command is already running")
-        proc = subprocess.Popen([sys.executable, "-W", "ignore", "-u", str(rw.ROOT / "rw.py"), *args],
-                                cwd=rw.ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+        proc = subprocess.Popen([sys.executable, *(["-X", "utf8"] if rw.WIN else []), "-W", "ignore", "-u", str(rw.ROOT / "rw.py"), *args],
+                                cwd=rw.ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8", errors="replace", bufsize=1,
                                 env=os.environ | {"RW_STUDIO": "1"},  # someone is watching: e.g. show pictures as they're drawn
-                                start_new_session=True)  # its own process group, so Stop reaches the voice, ffmpeg and download helpers too
+                                **({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if rw.WIN else {"start_new_session": True}))  # its own group, so Stop reaches the voice, ffmpeg and download helpers too
         job.update(proc=proc, cmd="rw " + cmd, lines=[f"$ rw {cmd}"], code=None)
 
     def pump():
@@ -523,7 +538,7 @@ class H(BaseHTTPRequestHandler):
                                    "schedule": rw.SCHEDULE_DEFAULTS | b.get("schedule", {}), "schedule_loaded": rw.schedule_loaded(),
                                    "auto_log": [l for l in log if l.startswith(("===", "make:", "queue empty", "  done", "  uploaded", "  upload failed", "  publishing failed", "  YouTube", "  Facebook", "  Instagram", "  TikTok"))][-12:],
                                    "music": (rw.WS / b["music"]).is_file(), "voice_sample": (rw.WS / "brand" / "voice_sample.wav").is_file(),
-                                   "clone_ready": (rw.ROOT / ".venv-clone" / "bin" / "python").exists(),
+                                   "clone_ready": rw.venv_bin(".venv-clone").exists(),
                                    "logo": bool(b.get("logo")) and (rw.WS / b["logo"]).is_file()})
         if path == "/api/edge_voices":  # the online voices, fetched only when Settings shows them
             try:
@@ -644,7 +659,7 @@ class H(BaseHTTPRequestHandler):
                 f = Path(str(body.get("path", ""))).resolve()
                 if f.suffix != ".zip" or f.parent not in (rw.EXPORTS.resolve(), (Path.home() / "Downloads").resolve()) or not f.exists():
                     raise ValueError("no such export")
-                subprocess.run(["open", "-R", str(f)])
+                rw.reveal(f)
             elif self.path == "/api/workspace":  # body: {"slug"} to open a channel, {"name"} to start a new one
                 switch_workspace(body)
             elif self.path == "/api/clear":  # wipe stored terminal output (only the screen while a job runs)
@@ -654,12 +669,12 @@ class H(BaseHTTPRequestHandler):
                     return self.send(200, {"next": len(job["lines"])})
             elif self.path == "/api/stop":
                 if job["proc"] and job["proc"].poll() is None:
-                    os.killpg(job["proc"].pid, signal.SIGINT)  # the job and everything it started; make() records it as failed
+                    stop_job(job["proc"])  # the job and everything it started; make() records it as failed
                     def insist(p=job["proc"]):  # a helper deep in native code may not hear it: end the group after a few seconds
                         try:
                             p.wait(8)
                         except subprocess.TimeoutExpired:
-                            os.killpg(p.pid, signal.SIGKILL)
+                            stop_job(p, hard=True)
                     threading.Thread(target=insist, daemon=True).start()
             elif self.path == "/api/reorder":  # body: {"order": [pageid, ...]} top to bottom
                 con = rw.db()
@@ -977,7 +992,14 @@ class H(BaseHTTPRequestHandler):
 def serve(port=8765, open_browser=True):
     global PORT
     PORT = port
-    srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+    for wait in range(20):  # after a restart on Windows the old studio may still hold the port for a moment
+        try:
+            srv = ThreadingHTTPServer(("127.0.0.1", port), H)
+            break
+        except OSError:
+            if wait == 19:
+                raise
+            time.sleep(0.5)
     url = f"http://127.0.0.1:{port}"
     print(f"Shorts Machine studio: {url}  (Ctrl+C to stop)")
     if open_browser:

@@ -1,6 +1,6 @@
 """Speak text in a cloned voice with Chatterbox (MIT). Runs in .venv-clone, which has its own torch.
 
-  .venv-clone/bin/python clone_tts.py --text "..." --sample brand/voice_sample.wav --out voice.wav
+  .venv-clone/bin/python clone_tts.py   (Windows: .venv-clone\\Scripts\\python.exe) --text "..." --sample brand/voice_sample.wav --out voice.wav
 """
 import argparse, os, re
 from pathlib import Path
@@ -31,7 +31,7 @@ def load(device):
 
 
 try:
-    model = load("mps") if torch.backends.mps.is_available() else load("cpu")
+    model = load("cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu")  # NVIDIA, Apple chip, else CPU
 except Exception:
     model = load("cpu")
 

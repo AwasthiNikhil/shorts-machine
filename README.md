@@ -122,7 +122,8 @@ Credits name the source and link back. Non-Wikipedia text is copyrighted by its 
 ```
 
 ## Requirements
-- macOS or Linux, about 2 GB of disk, `curl` and `bash`
+- macOS, Linux or Windows 10/11, about 2 GB of disk (Mac and Linux: `curl` and `bash`; Windows: PowerShell)
+  (on an ARM Linux computer also build tools, e.g. `sudo apt install build-essential cmake pkg-config libopus-dev`: one package has no ready-made build there)
 - [Ollama](https://ollama.com) running locally, with the model named in `brand.json` pulled:
   ```
   ollama pull llama3.1:8b
@@ -137,6 +138,20 @@ cd shorts-machine
 ./setup.sh          # about 2 GB download, ends with "selftest ok" (add --clone for voice cloning, ~1.5 GB more)
 ./rw web            # opens the studio at http://127.0.0.1:8765
 ```
+On Windows, in PowerShell: `powershell -ExecutionPolicy Bypass -File setup.ps1` (add `-Clone` for voice cloning), then
+`rw.cmd web`; use `rw.cmd` wherever this manual says `./rw`.
+
+What differs by system:
+| | Mac | Linux | Windows |
+|---|---|---|---|
+| Schedules (Settings → Schedule) | launchd | your user crontab (needs `cron`) | Task Scheduler (`\ShortsMachine\…`) |
+| Pictures drawn on this computer (FLUX) | Apple chip only | no: pictures come from free photo sources | no: same |
+| Clips: skip ones with text on screen | yes (macOS text reader) | no check | no check |
+| Voice clone (Chatterbox) | Apple GPU or CPU | NVIDIA GPU or CPU | NVIDIA GPU or CPU |
+| Notifications from scheduled runs | yes | with `notify-send` | in `data/auto.log` only |
+
+Moving to another computer: **Settings → Move to another computer** exports everything to one file and imports it on any of
+the three; saved paths are fixed for the new folder.
 The voice model (about 300 MB) downloads on the first render.
 
 ## Studio (`./rw web`)
@@ -311,9 +326,9 @@ Videos post right away as public Reels with the title and description as the cap
 Create an app on TikTok for Developers (*Desktop* platform) with **Login Kit** and **Content Posting API** (`user.info.basic`, `video.upload`) and the redirect URI `http://127.0.0.1:8766/callback/`. Paste its client key and secret in **Connectors → TikTok** and **Connect TikTok** (or `./rw connect tiktok`). Videos are sent to your TikTok inbox; open TikTok to add the caption and post. Posting straight to a profile needs TikTok to audit the app; until then TikTok allows only private posts on a private account.
 
 ## Automation
-In the studio go to **Settings → Automation**: turn it on, pick up to 4 times a day and the weekdays, set a topic or link to find ideas in when the ideabank is empty (empty: your channel topics and what's trending in them), and choose whether to publish. Each run publishes either the top of your **Queue** or the video it just made, kept private or public at a set time at least 2 hours later, so you can review it. **Save** installs a macOS launchd job (`~/Library/LaunchAgents/com.shortsmachine.auto.plist`); turning it off removes the job.
-- It runs `./rw auto` even when the studio is closed. If the Mac is asleep at that time, it runs when it wakes. Keep Ollama running.
-- Output goes to `data/auto.log`, and the last runs are shown in Settings. A failed run shows a macOS notification. Overlapping runs are skipped.
+In the studio go to **Settings → Automation**: turn it on, pick up to 4 times a day and the weekdays, set a topic or link to find ideas in when the ideabank is empty (empty: your channel topics and what's trending in them), and choose whether to publish. Each run publishes either the top of your **Queue** or the video it just made, kept private or public at a set time at least 2 hours later, so you can review it. **Save** installs the job in the system's scheduler (a launchd job in `~/Library/LaunchAgents/` on a Mac, tagged lines in your crontab on Linux, tasks under `\ShortsMachine\` in Windows Task Scheduler); turning it off removes it.
+- It runs `./rw auto` even when the studio is closed. On a Mac asleep at that time, it runs when it wakes; on Linux and Windows the computer must be on. Keep Ollama running.
+- Output goes to `data/auto.log`, and the last runs are shown in Settings. A failed run shows a notification (Mac; Linux with `notify-send`). Overlapping runs are skipped.
 - `./rw auto --dry-run` shows what the next run would do. `./rw schedule` applies the `brand.json` schedule from the command line.
 
 ## Files

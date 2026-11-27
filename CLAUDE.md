@@ -67,7 +67,7 @@ the long one has a `video_id` (`full_video_line()`).
 Unpublish (`unpublish()`, `--only youtube,facebook,instagram`, the "Delete from…" panel) deletes from each chosen platform
 (`delete_youtube()`, `delete_meta()`: Graph DELETE; Instagram needs `instagram_manage_contents`) and forgets that post;
 a video still on some platform stays uploaded (out of the Queue), one gone from all returns to the Queue or is deleted.
-Moving to another Mac (Settings → Move to another Mac): `./rw export [--no-videos]` (`export_all()`) zips `USER_DATA`
+Moving to another Mac (Settings → Move to another computer): `./rw export [--no-videos]` (`export_all()`) zips `USER_DATA`
 (every channel's brand, data, work, out, brand/, secrets/, plus media/ and prompts/; never code, venvs or models) into
 `exports/` (git-ignored; DBs copied with sqlite's backup, shell-only keys added as saved keys, a manifest with the old
 root); `./rw import <zip>` (`import_all()`, run before `db()` opens) unpacks into those folders only and rewrites the old
@@ -228,6 +228,16 @@ the quiz keeps its parts in meta `items` (name, text, image if any), edited in t
 - UI copy is plain and concrete; no jargon for features. The studio must stay fast with thousands of videos:
   lists render 60 at a time (`paged()`/`moreBtn()`), `/api/pages` is trimmed (heavy fields come from `/api/page?id=`),
   gzipped, and `meta.json` reads are cached by mtime.
+
+## Platforms
+Mac, Linux and Windows. rw.py's `MAC`/`WIN` (else Linux) pick: `venv_bin()` (Scripts\*.exe on Windows), `lock_file()`
+(fcntl / msvcrt), `reveal()`, `notify()`; schedules in `schedule_apply()`/`schedule_loaded()` (launchd plists from
+`launch_jobs()`; Linux crontab lines tagged `# shortsmachine:<label>` from `cron_lines()`; Windows `schtasks` tasks
+`\ShortsMachine\<label>-HHMM` running a `.cmd` from `win_task_file()`), all from `wanted_jobs()`. web.py's `stop_job()`:
+process group + SIGINT/SIGKILL, or Ctrl-Break + `taskkill /T` on Windows. Windows runs Python in UTF-8 mode (`-X utf8`
+in rw.cmd, the job runner and tasks; rw.py re-runs itself with it otherwise). Mac only: mflux pictures (Apple chip),
+`has_text()` (ocr.swift). Windows setup: `setup.ps1`, `rw.cmd` (CRLF via .gitattributes). Import rewrites paths
+across systems with `moved_path()`.
 
 ## Running and checking
 - `./rw selftest` — unit checks (run after any rw.py change). `./rw web --no-open` — the studio.

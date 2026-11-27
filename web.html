@@ -451,7 +451,7 @@ body[data-vtype=clips] [data-for=explainer], body[data-vtype=explainer] [data-fo
           <a href="/settings/voice" data-group="voice" data-for="explainer">Voice &amp; music</a>
           <a href="/settings/prompts" data-group="prompts" data-for="explainer">Prompts</a>
           <a href="/settings/automation" data-group="automation">Schedule</a>
-          <a href="/settings/move" data-group="move">Move to another Mac</a>
+          <a href="/settings/move" data-group="move">Move to another computer</a>
         </nav>
         <form class="sform" id="sform" onsubmit="return false" autocomplete="off">
           <div class="savebar"><div class="shead"><h2 class="ch" id="sTitle"></h2><span class="scope" id="sScopeOne">Only for <span class="chanName"></span></span><span class="scope" id="sScopeAll" hidden>All channels</span></div>
@@ -607,12 +607,12 @@ body[data-vtype=clips] [data-for=explainer], body[data-vtype=explainer] [data-fo
             <p class="hint" style="margin:0 0 10px">One file with all your channels, settings, voices, logos, music, prompts and themes, ideabanks, AI and picture keys (also ones only in your shell), and the YouTube, Facebook, Instagram and TikTok sign-ins. It's saved in the project's <b>exports</b> folder. It holds your keys, so keep it private and delete it once it's moved.</p>
             <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn primary" type="button" id="mvExport">Export everything, with videos</button>
               <button class="btn" type="button" id="mvExportLite">Export without videos</button></div>
-            <p class="hint" style="margin:10px 0 0">Not in the file: the toolchain and models (several GB, downloaded again on the new Mac) and the schedules' timers.</p>
+            <p class="hint" style="margin:10px 0 0">Not in the file: the toolchain and models (several GB, downloaded again on the new computer) and the schedules' timers.</p>
           </fieldset>
           <fieldset class="scard" data-group="move"><legend>Import</legend>
-            <p class="hint" style="margin:0 0 10px">On the new Mac: get the project (<code>git clone</code>, then <code>./setup.sh</code>), start the studio, put the export file in the project's <b>exports</b> folder or your <b>Downloads</b>, and import it here. Channels and files with the same name are replaced.</p>
+            <p class="hint" style="margin:0 0 10px">On the new computer: get the project (<code>git clone</code>, then <code>./setup.sh</code>, or <code>setup.ps1</code> on Windows), start the studio, put the export file in the project's <b>exports</b> folder or your <b>Downloads</b>, and import it here. Channels and files with the same name are replaced.</p>
             <div id="mvList" style="display:grid;gap:8px"></div>
-            <p class="hint" style="margin:10px 0 0">After importing: restart the studio, open <b>Schedule</b> on each channel that runs on its own and click Save, and get the models: <code>./setup.sh --clone</code> for a cloned voice, <code>./rw imagemodel</code> for drawn pictures, <code>ollama pull llama3.1:8b</code>.</p>
+            <p class="hint" style="margin:10px 0 0">After importing: restart the studio, open <b>Schedule</b> on each channel that runs on its own and click Save, and get the models: <code>./setup.sh --clone</code> for a cloned voice, <code>./rw imagemodel</code> for drawn pictures (Apple-chip Macs), <code>ollama pull llama3.1:8b</code>.</p>
           </fieldset>
           <fieldset class="scard" data-group="automation"><legend>When to make videos</legend>
             <label class="check"><input type="checkbox" id="schOn"> Make videos automatically on a schedule</label>
@@ -2514,7 +2514,7 @@ const SETTINGS_PAGES = {brand: ["Channel", "The name, look and words that go on 
   voice: ["Voice & music", "Who narrates, and what plays underneath."],
   prompts: ["Prompts", "The instructions sent to the AI model when it finds ideas and writes scripts."],
   automation: ["Schedule", "Make and publish videos on their own, even when the studio is closed."],
-  move: ["Move to another Mac", "Everything this studio holds in one file, and back in on another Mac."]};
+  move: ["Move to another computer", "Everything this studio holds in one file, and back in on another Mac, Linux or Windows computer."]};
 const gb = n => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : Math.max(1, Math.round(n / 1e6)) + " MB";
 async function loadBackups() {
   const {backups} = await (await fetch("/api/backups")).json();

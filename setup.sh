@@ -6,6 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 export UV_PYTHON_INSTALL_DIR="$PWD/.tools/python" UV_CACHE_DIR="$PWD/.cache/uv" HF_HOME="$PWD/.cache/hf"
 export UV_PYTHON_PREFERENCE=only-managed   # never reuse a Python from outside this folder
+export UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-300}"  # torch is a single ~1 GB download; slow connections need more than 30 s
 mkdir -p .tools/bin brand/fonts data work out secrets
 [ -x .tools/bin/uv ] || curl -LsSf https://astral.sh/uv/install.sh | env UV_UNMANAGED_INSTALL="$PWD/.tools/bin" sh
 .tools/bin/uv python install 3.12

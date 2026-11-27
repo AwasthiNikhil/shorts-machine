@@ -16,6 +16,52 @@
 import argparse, json, os, re, sqlite3, sys, time, urllib.error, urllib.parse, urllib.request
 from pathlib import Path
 
+MAC, WIN = sys.platform == "darwin", os.name == "nt"  # everything else is treated as Linux
+if __name__ == "__main__" and WIN and not sys.flags.utf8_mode:  # Windows reads and writes files in the local code page;
+    import subprocess  # everything here is UTF-8 (titles with … and —), so run again in UTF-8 mode
+    sys.exit(subprocess.call([sys.executable, "-X", "utf8", *sys.argv]))
+
+
+def venv_bin(venv, name="python"):
+    """A program inside one of this folder's virtual environments (Windows keeps them in Scripts, as .exe)."""
+    return ROOT / venv / ("Scripts" if WIN else "bin") / (name + (".exe" if WIN else ""))
+
+
+def lock_file(path, wait=True):
+    """An exclusive lock on `path`, held while the returned file stays open; None if `wait` is False and someone else
+    holds it. fcntl on Mac and Linux, msvcrt on Windows."""
+    f = open(path, "a+")
+    if WIN:
+        import msvcrt
+        while True:
+            try:
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+                return f
+            except OSError:
+                if not wait:
+                    f.close()
+                    return None
+                time.sleep(2)
+    import fcntl
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | (0 if wait else fcntl.LOCK_NB))
+        return f
+    except BlockingIOError:
+        f.close()
+        return None
+
+
+def reveal(path):
+    """Show a file in Finder / Explorer / the Linux file manager."""
+    import subprocess
+    if MAC:
+        subprocess.run(["open", "-R", str(path)])
+    elif WIN:
+        subprocess.run(["explorer", f"/select,{path}"])
+    else:
+        subprocess.run(["xdg-open", str(Path(path).parent)])
+
 ROOT = Path(__file__).resolve().parent
 for k, sub in [("HF_HOME", "hf"), ("TORCH_HOME", "torch"), ("XDG_CACHE_HOME", "xdg")]:
     os.environ.setdefault(k, str(ROOT / ".cache" / sub))  # keep every download inside the project
@@ -2054,7 +2100,7 @@ def tts_clone(text, dest):
         raise SystemExit("cloned voice needs a voice sample and your confirmation in Settings → Voice")
     spoken, _ = speakable_map(text)
     print("  cloned voice (this takes a while)…")
-    r = subprocess.run([str(ROOT / ".venv-clone" / "bin" / "python"), "-W", "ignore", str(ROOT / "clone_tts.py"),
+    r = subprocess.run([str(venv_bin(".venv-clone")), "-W", "ignore", str(ROOT / "clone_tts.py"),
                         "--text", spoken, "--sample", str(sample), "--out", str(dest)], capture_output=True, text=True)
     if r.returncode:
         raise RuntimeError("voice cloning failed: " + (r.stderr.strip().splitlines() or ["unknown error"])[-1])
@@ -2794,7 +2840,7 @@ def src_media_images(q, limit=30):
 
 # ---------- pictures drawn on this Mac (FLUX.1 schnell through mflux, in its own .venv-image) ----------
 IMAGE_MODEL = "mflux-community/flux-1-schnell-mflux-q4"  # Apache-2.0, 4-bit for Apple chips, 9.6 GB in .cache/hf
-IMAGE_BIN = ROOT / ".venv-image" / "bin"
+IMAGE_BIN = venv_bin(".venv-image").parent
 IMAGE_READY = ROOT / "data" / "image_model_ready"  # written after the first picture, so a half-finished download doesn't count
 
 
@@ -2836,7 +2882,9 @@ def generate_image(prompt, dest, size=768, show=False, preview=None, height=None
 
 def image_model_setup():
     """Install the picture model: its runner into .venv-image, the model into .cache/hf, then draw a test picture."""
-    import subprocess
+    import platform, subprocess
+    if not (MAC and platform.machine() == "arm64"):
+        raise SystemExit("drawing pictures on this computer needs a Mac with an Apple chip (mflux); here, pictures come from free photo sources")
     uv = str(ROOT / ".tools" / "bin" / "uv")
     if not (IMAGE_BIN / "mflux-generate").exists():
         print("installing the picture runner (mflux)…", flush=True)
@@ -3097,7 +3145,7 @@ def has_text(path, dur):
     import shutil, subprocess, tempfile, imageio_ffmpeg
     ocr = ROOT / ".tools" / "ocr"
     if not ocr.exists():
-        if not shutil.which("swiftc"):
+        if not (MAC and shutil.which("swiftc")):  # the macOS text reader; elsewhere clips aren't checked for text
             return False
         ocr.parent.mkdir(exist_ok=True)
         subprocess.run(["swiftc", "-O", str(ROOT / "ocr.swift"), "-o", str(ocr)], check=True, capture_output=True)
@@ -4629,9 +4677,13 @@ def schedule_settings():
 
 
 def notify(msg):
-    import subprocess
-    safe = msg.replace("\\", "").replace('"', "'")[:200]
-    subprocess.run(["osascript", "-e", f'display notification "{safe}" with title "{BRAND["channel"].replace(chr(34), "")[:40]}"'], capture_output=True)
+    import shutil, subprocess
+    safe, title = msg.replace("\\", "").replace('"', "'")[:200], BRAND["channel"].replace('"', "")[:40]
+    if MAC:
+        subprocess.run(["osascript", "-e", f'display notification "{safe}" with title "{title}"'], capture_output=True)
+    elif not WIN and shutil.which("notify-send"):
+        subprocess.run(["notify-send", title, safe], capture_output=True)
+    print(f"  {safe}")  # Windows (and Linux without notify-send): the log is where it shows
 
 
 def separate_publishing(sch=None):
@@ -4639,52 +4691,120 @@ def separate_publishing(sch=None):
     return sch["upload"] and sch["publish_mode"] == "times" and bool(sch["publish_times"] and sch["publish_days"])
 
 
-def launch_jobs():
-    """This channel's launchd jobs as {label: (plist path, its contents or None to remove it)}: one that makes videos
-    (`rw auto`) at its times, and, when publishing has its own times, one that publishes (`rw publishnext`)."""
-    sch = schedule_settings()
+DAY_NAMES = "Sun Mon Tue Wed Thu Fri Sat".split()  # schedule days: 0 = Sunday, as in launchd and cron
 
-    def job(label, cmd, times, days):
-        days = sorted(set(days))
-        slots = [dict(Hour=int(t[:2]), Minute=int(t[3:])) for t in sorted(set(times))]
+
+def wanted_jobs():
+    """This channel's scheduled jobs as {label: (rw command, times, days) or None when it should not exist}: one that
+    makes videos (`rw auto`) at its times, and, when publishing has its own times, one that publishes (`rw publishnext`)."""
+    sch = schedule_settings()
+    return {LAUNCH_LABEL: ("auto", sorted(set(sch["times"])), sorted(set(sch["days"]))) if sch["enabled"] else None,
+            PUBLISH_LABEL: ("publishnext", sorted(set(sch["publish_times"])), sorted(set(sch["publish_days"])))
+            if separate_publishing(sch) else None}
+
+
+def launch_jobs():
+    """macOS: the launchd jobs as {label: (plist path, its contents or None to remove it)}."""
+    def plist(label, cmd, times, days):
+        slots = [dict(Hour=int(t[:2]), Minute=int(t[3:])) for t in times]
         # launchd: Weekday 0 = Sunday; leave it out when every day is selected
         return {"Label": label, "ProgramArguments": ["/bin/bash", str(ROOT / "rw"), cmd], "WorkingDirectory": str(ROOT),
                 "StartCalendarInterval": slots if len(days) == 7 else [s | {"Weekday": d} for s in slots for d in days],
                 "StandardOutPath": str(AUTO_LOG), "StandardErrorPath": str(AUTO_LOG),
                 "EnvironmentVariables": {"RW_WORKSPACE": WS_NAME, "PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"}}
-    return {LAUNCH_LABEL: (LAUNCH_PLIST, job(LAUNCH_LABEL, "auto", sch["times"], sch["days"]) if sch["enabled"] else None),
-            PUBLISH_LABEL: (PUBLISH_PLIST, job(PUBLISH_LABEL, "publishnext", sch["publish_times"], sch["publish_days"])
-                            if separate_publishing(sch) else None)}
+    paths = {LAUNCH_LABEL: LAUNCH_PLIST, PUBLISH_LABEL: PUBLISH_PLIST}
+    return {label: (paths[label], plist(label, *want) if want else None) for label, want in wanted_jobs().items()}
+
+
+def cron_lines(label, cmd, times, days):
+    """Linux: crontab lines for one job, tagged so they can be found and replaced."""
+    import shlex
+    q = lambda x: shlex.quote(str(x))
+    run = (f"cd {q(ROOT)} && RW_WORKSPACE={q(WS_NAME)} {q(venv_bin('.venv'))} -W ignore rw.py {cmd} >> {q(AUTO_LOG)} 2>&1")
+    dow = "*" if len(days) == 7 else ",".join(map(str, days))
+    return [f"{int(t[3:])} {int(t[:2])} * * {dow} {run} # shortsmachine:{label}" for t in times]
+
+
+def crontab_now():
+    import subprocess
+    r = subprocess.run(["crontab", "-l"], capture_output=True, text=True)
+    return r.stdout.splitlines() if r.returncode == 0 else []
+
+
+def win_task_file(label, cmd):
+    """Windows: a small .cmd per job (Task Scheduler's command line is limited to 261 characters)."""
+    f = DB.parent / f"{label}.cmd"
+    f.write_text(f'@echo off\r\ncd /d "{ROOT}"\r\nset RW_WORKSPACE={WS_NAME}\r\n"{venv_bin(".venv")}" -X utf8 -W ignore rw.py {cmd} >> "{AUTO_LOG}" 2>&1\r\n', newline="")  # CRLF as written
+    return f
+
+
+def win_tasks(label):
+    """Windows: the Task Scheduler tasks of one job (one per time of day)."""
+    import csv, io, subprocess
+    r = subprocess.run(["schtasks", "/Query", "/FO", "CSV", "/NH"], capture_output=True, text=True)
+    return sorted({row[0] for row in csv.reader(io.StringIO(r.stdout)) if row and row[0].startswith(f"\\ShortsMachine\\{label}-")})
 
 
 def schedule_apply():
-    """Install (or remove) this channel's launchd jobs: making at its times, and publishing at its own times."""
-    import os, plistlib, subprocess
-    sch, domain = schedule_settings(), f"gui/{os.getuid()}"
+    """Install (or remove) this channel's scheduled jobs, making at its times and publishing at its own times, in the
+    system's own scheduler: launchd on a Mac, the user's crontab on Linux, Task Scheduler on Windows. They run even when
+    the studio is closed (the computer must be on and you signed in)."""
+    import subprocess
+    sch = schedule_settings()
     when = lambda times, days: f"{', '.join(sorted(times))} on " + ("every day" if len(set(days)) == 7 else
-                                                                    ', '.join('Sun Mon Tue Wed Thu Fri Sat'.split()[d] for d in sorted(set(days))))
-    for label, (path, plist) in launch_jobs().items():
-        subprocess.run(["launchctl", "bootout", domain, str(path)], capture_output=True)  # drop any old job
-        if not plist:
-            path.unlink(missing_ok=True)
-            continue
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with open(path, "wb") as f:
-            plistlib.dump(plist, f)
-        r = subprocess.run(["launchctl", "bootstrap", domain, str(path)], capture_output=True, text=True)
+                                                                    ', '.join(DAY_NAMES[d] for d in sorted(set(days))))
+    if MAC:
+        import plistlib
+        domain = f"gui/{os.getuid()}"
+        for label, (path, plist) in launch_jobs().items():
+            subprocess.run(["launchctl", "bootout", domain, str(path)], capture_output=True)  # drop any old job
+            if not plist:
+                path.unlink(missing_ok=True)
+                continue
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with open(path, "wb") as f:
+                plistlib.dump(plist, f)
+            r = subprocess.run(["launchctl", "bootstrap", domain, str(path)], capture_output=True, text=True)
+            if r.returncode:
+                raise SystemExit(f"launchctl refused the job {label}: {r.stderr.strip()}")
+    elif WIN:
+        for label, want in wanted_jobs().items():
+            for task in win_tasks(label):
+                subprocess.run(["schtasks", "/Delete", "/TN", task, "/F"], capture_output=True)
+            if not want:
+                continue
+            cmd, times, days = want
+            run = win_task_file(label, cmd)
+            for t in times:
+                every = ["/SC", "DAILY"] if len(days) == 7 else ["/SC", "WEEKLY", "/D", ",".join(DAY_NAMES[d].upper() for d in days)]
+                r = subprocess.run(["schtasks", "/Create", "/F", "/TN", f"ShortsMachine\\{label}-{t.replace(':', '')}", "/TR", f'"{run}"',
+                                    *every, "/ST", t], capture_output=True, text=True)
+                if r.returncode:
+                    raise SystemExit(f"Task Scheduler refused the job {label}: {(r.stderr or r.stdout).strip()}")
+    else:
+        lines = [l for l in crontab_now() if not any(l.endswith(f"# shortsmachine:{label}") for label in wanted_jobs())]
+        for label, want in wanted_jobs().items():
+            lines += cron_lines(label, *want) if want else []
+        r = subprocess.run(["crontab", "-"], input="\n".join(lines) + "\n", capture_output=True, text=True)
         if r.returncode:
-            raise SystemExit(f"launchctl refused the job {label}: {r.stderr.strip()}")
+            raise SystemExit(f"crontab refused the schedule: {r.stderr.strip()} (is cron installed?)")
     print(f"making videos: {when(sch['times'], sch['days']) if sch['enabled'] else 'off'}")
     print(f"publishing: {when(sch['publish_times'], sch['publish_days']) if separate_publishing(sch) else 'right after each is made' if sch['enabled'] and sch['upload'] else 'off'}"
           "; log data/auto.log")
 
 
 def schedule_loaded():
-    """Are all the jobs this channel's schedule needs installed and loaded?"""
-    import os, subprocess
-    need = [label for label, (_, plist) in launch_jobs().items() if plist]
-    return bool(need) and all(subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{label}"], capture_output=True).returncode == 0
-                              for label in need)
+    """Are all the jobs this channel's schedule needs installed in the system's scheduler?"""
+    import subprocess
+    need = [label for label, want in wanted_jobs().items() if want]
+    if not need:
+        return False
+    if MAC:
+        return all(subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{label}"], capture_output=True).returncode == 0 for label in need)
+    if WIN:
+        return all(win_tasks(label) for label in need)
+    cron = crontab_now()
+    return all(any(l.endswith(f"# shortsmachine:{label}") for l in cron) for label in need)
 
 
 def publish_next(con, dry_run=False):
@@ -4804,15 +4924,11 @@ def ping_review(url, title, video_id, publish_at=None):
 
 def auto(con, dry_run=False):
     """One scheduled run: make the next queued video (discovering one if the queue is empty), then upload."""
-    import fcntl
-    sys.stdout.reconfigure(line_buffering=True)  # launchd writes to data/auto.log; show progress as it happens
-    lock = open(DB.parent / "auto.lock", "w")
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
+    sys.stdout.reconfigure(line_buffering=True)  # the scheduler writes to data/auto.log; show progress as it happens
+    lock = lock_file(DB.parent / "auto.lock", wait=False)
+    if not lock:
         raise SystemExit("another automated run is still going; skipping this one")
-    turn = open(ROOT / "data" / "render.lock", "w")
-    fcntl.flock(turn, fcntl.LOCK_EX)  # channels scheduled for the same minute take turns instead of rendering at once
+    turn = lock_file(ROOT / "data" / "render.lock")  # channels scheduled for the same minute take turns instead of rendering at once
     sch = schedule_settings()
     print(f"=== automated run {time.strftime('%Y-%m-%d %H:%M')}" + (" (dry run)" if dry_run else ""))
     try:
@@ -5174,6 +5290,14 @@ def export_info(path):
         return None
 
 
+def moved_path(value, old, new):
+    """A path saved under the old computer's project folder `old`, moved under `new` (forward slashes, which every
+    system reads). Works whichever system each side is: C:\\…\\work\\1\\a.png and /Users/…/work/1/a.png alike."""
+    v, o = value.replace("\\", "/"), old.replace("\\", "/").rstrip("/") + "/"
+    same = v.lower().startswith(o.lower()) if ":" in o[:3] else v.startswith(o)  # Windows paths ignore case
+    return new.rstrip("/") + "/" + v[len(o):] if same else value
+
+
 def import_all(path):
     """Unpack an export_all() file into this studio (files of the same name are replaced), then point the paths it
     recorded at this folder, so videos and pictures are found even if the project lives somewhere else here."""
@@ -5181,7 +5305,7 @@ def import_all(path):
     man = export_info(path)
     if not man:
         raise SystemExit(f"{path} isn't a Shorts Machine export")
-    old, new, root = man["root"].rstrip("/"), str(ROOT), ROOT.resolve()
+    old, new, root = man["root"].rstrip("/\\"), str(ROOT), ROOT.resolve()
     print(f"importing {', '.join(man['channels'])} (exported {man['made']}{'' if man['videos'] else ', without videos'})")
     with zipfile.ZipFile(path) as z:
         infos = [i for i in z.infolist() if not i.is_dir() and i.filename != EXPORT_MANIFEST]
@@ -5197,17 +5321,24 @@ def import_all(path):
                 dest.chmod(0o600)
             if k % max(1, len(infos) // 20) == 0:
                 print(f"  {k / len(infos):.0%}", flush=True)
-    if old != new:  # the old Mac's folder in saved paths -> this one
+    if old != new:  # the old computer's folder in saved paths -> this one (Mac, Linux or Windows, either way)
         print(f"  pointing saved paths from {old} to {new}")
+        fix = lambda v: moved_path(v, old, ROOT.as_posix())
         for db_file in [ROOT / "data" / "shorts.db"] + list(ROOT.glob("workspaces/*/data/shorts.db")):
             if db_file.exists():
                 with sqlite3.connect(db_file) as c:
-                    c.execute("update pages set video_path = replace(video_path, ?, ?) where video_path like ?", (old + "/", new + "/", old + "/%"))
-        for j in [f for pat in ("work/*/*", "workspaces/*/work/*/*", "media/*/*") for f in ROOT.glob(pat) if f.suffix in (".json", ".txt")]:
-            t = j.read_text()
-            if old + "/" in t:
-                j.write_text(t.replace(old + "/", new + "/"))
-    print("done. Next on this Mac:\n"
+                    c.executemany("update pages set video_path=? where pageid=?", [(fix(v), pid) for pid, v in
+                                  c.execute("select pageid, video_path from pages where video_path is not null") if fix(v) != v])
+        for f in [f for pat in ("work/*/*", "workspaces/*/work/*/*", "media/*/*") for f in ROOT.glob(pat) if f.suffix in (".json", ".txt")]:
+            t = f.read_text()
+            if old.replace("\\", "/") not in t.replace("\\\\", "/").replace("\\", "/"):
+                continue
+            if f.suffix == ".json":
+                walk = lambda x: {k: walk(v) for k, v in x.items()} if isinstance(x, dict) else [walk(v) for v in x] if isinstance(x, list) else fix(x) if isinstance(x, str) else x
+                f.write_text(json.dumps(walk(json.loads(t)), indent=2))
+            else:  # an ffmpeg list: file '<path>' per line
+                f.write_text(re.sub(r"'([^']*)'", lambda m: f"'{fix(m[1])}'", t))
+    print("done. Next on this computer:\n"
           "  - restart the studio (./rw web) so it picks everything up\n"
           "  - Settings → Schedule → Save on each channel that runs on a schedule, to turn its timer on here\n"
           "  - models aren't in the export: ./setup.sh (add --clone for a cloned voice), ./rw imagemodel for drawn pictures, "
@@ -5582,6 +5713,8 @@ def selftest():
         assert head and "Reply as JSON" in tail and "{" not in head.replace("{answer}", "").replace("{topics}", ""), k
     saved, BRAND["prompts"] = BRAND.get("prompts"), {"script": "Be funny about {title} }{"}
     global BRIEF, FIXED_TITLE
+    assert moved_path("C:\\Users\\me\\sm\\work\\12\\a.png", "C:\\Users\\me\\sm", "/home/x/sm") == "/home/x/sm/work/12/a.png"
+    assert moved_path("/Users/a/sm/out/1.mp4", "/Users/a/sm", "C:/sm") == "C:/sm/out/1.mp4" and moved_path("/elsewhere/x", "/Users/a/sm", "/y") == "/elsewhere/x"
     assert briefed("P") == "P"
     q, rest = own_quiz("Space\nQ: Biggest planet?\nA) Mars\nB) Jupiter *\nC) Venus\n2. Closest star?\n- Sun\n- Sirius\n- Vega\nAnswer: A")
     assert rest == "Space" and [x["answer"] for x in q] == ["Jupiter", "Sun"] and q[1]["options"] == ["Sun", "Sirius", "Vega"], q
@@ -5633,6 +5766,8 @@ def selftest():
 def main():
     import signal
     signal.signal(signal.SIGINT, signal.default_int_handler)  # a studio started in the background hands down "ignore Ctrl-C"; Stop needs it heard
+    if WIN:  # the studio's Stop sends Ctrl-Break on Windows
+        signal.signal(signal.SIGBREAK, signal.default_int_handler)
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run", help="make a video from anything: a question, topic, paragraph or link (none = next idea)")
