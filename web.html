@@ -1368,7 +1368,8 @@ function renderLog() {
   renderSelbar();
 }
 
-const PLATFORM_NAMES = {facebook: "Facebook", instagram: "Instagram", tiktok: "TikTok"};
+const PLATFORM_NAMES = {youtube: "YouTube", facebook: "Facebook", instagram: "Instagram", tiktok: "TikTok"};
+const postedOn = p => { let posts = {}; try { posts = JSON.parse(p.posts || "{}"); } catch (e) {} return (p.video_id ? ["youtube"] : []).concat(Object.keys(posts)); };
 function postLinks(p) {
   let posts = {}; try { posts = JSON.parse(p.posts || "{}"); } catch (e) {}
   return Object.entries(posts).map(([k, v]) => v.url ? ` · <a href="${esc(v.url)}" target="_blank" rel="noopener">${PLATFORM_NAMES[k] || k} ↗</a>` : ` · ${PLATFORM_NAMES[k] || k}: ${esc(v.note || "sent")}`).join("");
@@ -1452,7 +1453,7 @@ async function openDetail(id) {
         ${p.status !== "uploaded" ? `<button class="btn" data-remake="${esc(makeArg(p))}" data-shape-of="${p.shape || "short"}" data-title="${esc(p.fixed_title || "")}" data-brief="${esc(p.brief || "")}">Remake</button>` : ""}
         ${["rendered", "queued", "failed"].includes(p.status) ? `<button class="btn danger" data-skip="${p.pageid}">Skip (don't upload)</button>` : ""}
         ${p.ep && p.status !== "uploaded" ? `<span id="delVidBox"><button class="btn danger" data-delvid="${p.pageid}">Delete video</button></span>` : ""}
-        ${p.status === "uploaded" ? `<span id="unpubBox"><button class="btn danger" data-unpub="${p.ep}">Delete from YouTube…</button></span>` : ""}
+        ${p.ep && postedOn(p).length ? `<span id="unpubBox"><button class="btn danger" data-unpub="${p.ep}" data-on="${postedOn(p).join(",")}">Delete from ${postedOn(p).length > 1 ? "platforms" : PLATFORM_NAMES[postedOn(p)[0]] || postedOn(p)[0]}…</button></span>` : ""}
       </div>
       ${p.ep && (p.script || p.clips?.length) && channels.length > 1 ? `<div class="btns" style="align-items:center"><span class="hint" style="margin:0">Make this video in</span>
         <select class="sort" id="copyTo" style="margin:0" aria-label="Channel to copy to">${channels.filter(c => c.slug !== wsSlug).map(c => `<option value="${esc(c.slug)}">${esc(c.name)}</option>`).join("")}</select>
@@ -1698,13 +1699,19 @@ document.addEventListener("click", async e => {
     if (await post("/api/delete_video", {pageid: +t.dataset.delvidyes})) { dlg.close(); termLine("video deleted; page kept in the log as skipped", "good"); loadPages(); }
   }
   else if (t.dataset.unpub) {
-    $("#unpubBox").innerHTML = `<div class="hint" style="color:var(--bad);margin:6px 0">Permanently deletes this video from YouTube: its views, likes and comments are lost. Can't be undone.</div>
-      <button class="btn danger" data-unpubgo="${t.dataset.unpub}" data-keep="1">Delete from YouTube, keep local copy</button>
-      <button class="btn danger" data-unpubgo="${t.dataset.unpub}" data-keep="">Delete everywhere</button>
-      <button class="btn" data-unpubno="${t.dataset.unpub}">Cancel</button>`;
+    const on = t.dataset.on.split(",");
+    $("#unpubBox").innerHTML = `<div style="display:grid;gap:6px;margin:6px 0;width:100%">
+      <div class="hint" style="color:var(--bad);margin:0">Permanently deletes the post: its views, likes and comments are lost. Can't be undone.</div>
+      <div class="row" style="gap:12px;flex-wrap:wrap">${on.map(k => `<label class="check"><input type="checkbox" data-unpubon="${k}" ${k === "tiktok" ? "disabled" : "checked"}> ${PLATFORM_NAMES[k] || k}${k === "tiktok" ? " (delete it in the TikTok app)" : ""}</label>`).join("")}</div>
+      <label class="check"><input type="checkbox" id="unpubKeep" checked> Keep the video here</label>
+      <div class="row" style="gap:6px"><button class="btn danger" data-unpubgo="${t.dataset.unpub}">Delete</button><button class="btn" data-unpubno="${t.dataset.unpub}">Cancel</button></div></div>`;
   }
-  else if (t.dataset.unpubno) $("#unpubBox").innerHTML = `<button class="btn danger" data-unpub="${t.dataset.unpubno}">Delete from YouTube…</button>`;
-  else if (t.dataset.unpubgo) { dlg.close(); exec(`unpublish --ep ${+t.dataset.unpubgo}` + (t.dataset.keep ? " --keep-local" : "")); }
+  else if (t.dataset.unpubno) { dlg.close(); }
+  else if (t.dataset.unpubgo) {
+    const only = [...document.querySelectorAll("[data-unpubon]:checked")].map(c => c.dataset.unpubon);
+    if (!only.length) return termLine("! tick at least one platform", "err");
+    dlg.close(); exec(`unpublish --ep ${+t.dataset.unpubgo} --only ${only.join(",")}` + ($("#unpubKeep").checked ? " --keep-local" : ""));
+  }
   else if (t.dataset.userec) { dlg.close(); exec(`rerender --ep ${+t.dataset.userec} --recording`); }
   else if (t.dataset.aivoice) { dlg.close(); exec(`rerender --ep ${+t.dataset.aivoice} --ai-voice`); }
   else if (t.dataset.rerender) {
@@ -2416,7 +2423,7 @@ function setVtype(t) {
   document.body.dataset.vtype = t === "clips" ? "clips" : "explainer";
   document.body.dataset.format = t || "";
   if (!setVtype.done && t) { setVtype.done = true; document.querySelectorAll("#shape button").forEach(b => b.classList.toggle("on", b.dataset.shape === defaultShape)); }  // each channel starts on its own default
-  $("#input").placeholder = t === "clips" ? "Type what to search for (funny cats), or paste video links" : t === "quiz" ? "Name a topic to make a quiz on (the solar system)" : t === "guess" ? "Name a kind of thing to guess from pictures (famous landmarks)" : t === "onthisday" ? "Leave empty for today, or type a date (25 December)" : t === "top" ? "Name what to count down (tallest mountains on Earth)" : t === "word" ? "Leave empty for today's word, or type a word (petrichor)" : t === "essay" ? "Name an idea or a shower thought (why does time feel faster as we age?)" : "Ask a question, name a topic, paste a paragraph or a link";
+  $("#input").placeholder = t === "clips" ? "Type what to search for (funny cats), or paste video links" : t === "quiz" ? "Name a topic to make a quiz on (the solar system)\n\nOr write your own questions:\nQ: Which planet is the biggest?\nA) Mars\nB) Jupiter *\nC) Venus\n(* marks the answer, or add a line Answer: B)" : t === "guess" ? "Name a kind of thing to guess from pictures (famous landmarks)" : t === "onthisday" ? "Leave empty for today, or type a date (25 December)" : t === "top" ? "Name what to count down (tallest mountains on Earth)" : t === "word" ? "Leave empty for today's word, or type a word (petrichor)" : t === "essay" ? "Name an idea or a shower thought (why does time feel faster as we age?)" : "Ask a question, name a topic, paste a paragraph or a link";
   if (t !== "clips") $("#input").placeholder += "\n\nOr take control:\nTitle: your exact title\nContext: angle, tone, who it's for, points to cover";
 }
 const SETTINGS_PAGES = {brand: ["Channel", "The name, look and words that go on every video."],

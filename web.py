@@ -739,8 +739,8 @@ class H(BaseHTTPRequestHandler):
                         raise ValueError(f"question {len(quiz) + 1} needs its words, three different options and one of them marked as the answer")
                     quiz.append(dict(question=question, options=opts, answer=answer, quote=proof.get((question, answer), "")))  # changed = no proof
                 title = str(body.get("title", "")).strip()
-                if not 0 < len(title) <= 100 or not 1 <= len(quiz) <= 10:
-                    raise ValueError("give it a title (up to 100 characters) and one to ten questions")
+                if not 0 < len(title) <= 100 or not 1 <= len(quiz) <= 80:
+                    raise ValueError("give it a title (up to 100 characters) and 1 to 80 questions")
                 m.update(title=title, quiz=quiz)
                 meta.write_text(json.dumps(m, indent=2))
             elif self.path == "/api/items":  # body: {"pageid", "title", "items": [{"i": its place before, "name", "text"}]}; client then runs rerender

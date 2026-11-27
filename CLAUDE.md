@@ -64,6 +64,9 @@ Shorts from a long video: `./rw shortsfrom --ep N [--limit K]` (`shorts_from()`,
 quiz/guess/onthisday (`SHORTS_FROM`): the parts are shared out in order, as many per Short as fit `max_seconds`, each
 made as a new vertical video (meta `from_long`); `upload()` puts "Full video: <link>" first in its description once
 the long one has a `video_id` (`full_video_line()`).
+Unpublish (`unpublish()`, `--only youtube,facebook,instagram`, the "Delete from…" panel) deletes from each chosen platform
+(`delete_youtube()`, `delete_meta()`: Graph DELETE; Instagram needs `instagram_manage_contents`) and forgets that post;
+a video still on some platform stays uploaded (out of the Queue), one gone from all returns to the Queue or is deleted.
 A video can be copied to another channel (`./rw copyto --ep N --to <slug>`, the "Copy to channel" button): `copy_to()`
 starts `copyfrom` as the target channel, where `copy_from()` copies the script and pictures (or clip list) into its
 own `work/`, gives it the next episode number and makes it with that channel's brand and voice.
@@ -166,6 +169,8 @@ the quiz keeps its parts in meta `items` (name, text, image if any), edited in t
   with three options and the sentence of the notes that proves each; code keeps only those whose sentence is really in
   the notes (`in_text()`), names the answer and neither wrong option, and from which the local model, shown only that
   sentence, picks the same option. Fewer than three = the video fails. Meta `quiz`: question, options, answer, quote.
+  The creator can write the questions instead (`own_quiz()`: `Q:` lines, three options `A)`/`-`, the answer marked `*` or
+  `Answer: B`): no research or checks, credited "Questions by <channel>".
   The studio edits questions, options and the answer (`quizEditor`/`wireQuiz`, `POST /api/quiz`, then `rerender`); a
   changed or added question loses its quote and is shown as the owner's own.
 - **guess** (`make_guess`): the model lists well-known examples of the topic as Wikipedia titles; each is used only if

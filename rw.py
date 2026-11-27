@@ -3551,11 +3551,64 @@ def quiz_questions(topic, text, count):
     return title, good
 
 
+QUIZ_Q = re.compile(r"^\s*(?:Q\s*\d*|\d+)\s*[.:)]\s*(.+)$", re.I)
+QUIZ_OPT = re.compile(r"^\s*(?:\(?([A-Ca-c])[.):]|[-•])\s*(.+?)\s*$")
+QUIZ_ANS = re.compile(r"^\s*(?:answer|correct|ans)\s*[:=-]\s*(.+?)\s*$", re.I)
+QUIZ_MARK = re.compile(r"\s*(?:\*|✓|✔|\((?:correct|answer|right)\))\s*$", re.I)
+
+
+def own_quiz(text):
+    """Questions the creator wrote, from text like
+        Q: Which planet is the biggest?      (or "1." / "Q1:")
+        A) Mars                              (or "A." "A:" "-")
+        B) Jupiter *                         (* or ✓ or "(correct)" marks the answer…)
+        C) Venus
+        Answer: B                            (…or name it: the letter or the words)
+    -> (questions as meta quiz entries, the lines that aren't part of a question). No question lines = ([], text)."""
+    qs, rest, cur = [], [], None
+    for line in text.splitlines():
+        if (m := QUIZ_Q.match(line)) and not QUIZ_OPT.match(line):
+            cur = dict(question=m[1].strip(), options=[], letters=[], answer="")
+            qs.append(cur)
+        elif cur and (m := QUIZ_ANS.match(line)):
+            cur["answer"] = m[1]
+        elif cur and (m := QUIZ_OPT.match(line)):
+            opt = QUIZ_MARK.sub("", m[2])
+            if opt != m[2]:
+                cur["answer"] = opt
+            cur["options"].append(opt)
+            cur["letters"].append((m[1] or "ABC"[min(2, len(cur["options"]) - 1)]).upper())
+        elif line.strip():
+            rest.append(line) if not cur else None
+    quiz = []
+    for k, q in enumerate(qs, 1):
+        a = q["answer"].strip().rstrip(".)").strip()
+        a = q["options"][q["letters"].index(a.upper())] if a.upper() in q["letters"] else a
+        if len(q["options"]) != 3 or len({o.lower() for o in q["options"]}) != 3:
+            raise SystemExit(f"question {k} (\"{q['question'][:60]}\") needs exactly three different options")
+        match = [o for o in q["options"] if o.lower() == a.lower()]
+        if not match:
+            raise SystemExit(f"question {k} (\"{q['question'][:60]}\") needs its answer: put * after the right option, or add a line \"Answer: B\"")
+        quiz.append(dict(question=q["question"][:160], options=[o[:60] for o in q["options"]], answer=match[0][:60], quote=""))
+    return quiz, "\n".join(rest).strip()
+
+
 def make_quiz(con, text="", count=None):
     """A quiz video on a topic: research it, write questions the research proves (quiz_questions), then voice and
     render. Always made straight away; the questions can be edited in the studio afterwards. The number of questions
     follows the channel's longest video; a long quiz reads many more pages, since every question needs its own fact."""
-    before, topic = dict(ai_used), text.strip() or random_topic()
+    before = dict(ai_used)
+    mine, text = own_quiz(text or "")
+    if mine:  # the creator's own questions: no research, no checks, theirs to vouch for
+        topic = text or FIXED_TITLE or mine[0]["question"]
+        print(f"your quiz: {len(mine)} question{'s' if len(mine) > 1 else ''}")
+        pid, ep, _ = new_video(con, f"quiz:own:{topic}")
+        m = dict(ep=ep, pageid=pid, origin="quiz", article_title=topic, description="",
+                 title=f"Can you answer these {len(mine)} questions?" if len(mine) > 1 else "Can you answer this?", quiz=mine,
+                 script="", images=[], tags=[w for w in re.findall(r"[a-z0-9]+", topic.lower()) if len(w) > 3][:5],
+                 url="", credit=f"Questions by {BRAND['channel']}.", source_label=f"Questions by {BRAND['channel']}")
+        return make_format(con, m, text or "own quiz", before)
+    topic = text.strip() or random_topic()
     count = count or quiz_count()
     print(f"quiz on: {topic} ({count} questions)\n  researching…")
     a = research(topic)
@@ -4930,26 +4983,71 @@ def delete_local(con, pageid, reason):
     con.commit()
 
 
-def unpublish(con, ep, keep_local=False):
-    """Delete an uploaded episode from YouTube; keep it locally (back to 'rendered') or delete it everywhere."""
-    from googleapiclient.errors import HttpError
-    row = con.execute("select * from pages where ep=? and status='uploaded'", (ep,)).fetchone()
-    if not row:
-        raise SystemExit(f"episode {ep} is not uploaded")
-    print(f"[{ep:03d}] deleting https://youtube.com/shorts/{row['video_id']} from YouTube…")
-    try:
-        youtube(YT_MANAGE).videos().delete(id=row["video_id"]).execute()
-    except HttpError as e:
-        if e.resp.status != 404:  # 404 = already gone from YouTube, carry on
-            raise
-        print("  it was already gone from YouTube")
-    note = f"removed from YouTube (was {row['video_id']})"
-    if keep_local and row["video_path"] and Path(row["video_path"]).exists():
-        upsert(con, row["pageid"], status="rendered", video_id=None, reason=note)
-        print("  deleted from YouTube; local copy kept and ready to upload again")
+def unpublish(con, ep, keep_local=False, only=None):
+    """Delete a published episode from YouTube, Facebook and Instagram (or just the platforms in `only`). What is
+    deleted is forgotten, so publishing again posts it there anew. When it is gone from every platform it was on, the
+    video goes back to the Queue (keep_local) or is deleted here too. TikTok's API can't delete: do that in the app."""
+    row = con.execute("select * from pages where ep=?", (ep,)).fetchone()
+    posts = json.loads(row["posts"] or "{}") if row else {}
+    on = (["youtube"] if row and row["video_id"] else []) + list(posts)
+    if not on:
+        raise SystemExit(f"episode {ep} isn't published anywhere")
+    want = [p for p in on if not only or p in only]
+    if not want:
+        raise SystemExit(f"EP {ep:03d} isn't on {', '.join(only)}; it's on {', '.join(PLATFORMS.get(p, p) for p in on)}")
+    vid, failed = row["video_id"], []
+    for p in want:
+        print(f"[{ep:03d}] deleting from {PLATFORMS.get(p, p)}…")
+        try:
+            gone = {"youtube": delete_youtube, "facebook": delete_meta, "instagram": delete_meta}.get(p)
+            if not gone:
+                raise RuntimeError(f"{PLATFORMS.get(p, p)} doesn't let apps delete posts; delete it in its app")
+            gone(vid if p == "youtube" else posts[p]["id"])
+            print("  deleted")
+        except Exception as e:
+            failed.append(p)
+            print(f"  {PLATFORMS.get(p, p)} failed: {e}")
+            continue
+        if p == "youtube":
+            vid = None
+        else:
+            posts.pop(p)
+    left = (["youtube"] if vid else []) + list(posts)
+    note = f"removed from {', '.join(PLATFORMS.get(p, p) for p in want if p not in failed)}"
+    still = f"; still on {', '.join(PLATFORMS.get(p, p) for p in left)}" if left else ""
+    if left:  # stays out of the Queue, so a scheduled run doesn't post it again where you removed it
+        upsert(con, row["pageid"], video_id=vid, posts=json.dumps(posts), reason=note + still)
+        print(f"  {note}{still}")
+    elif keep_local and row["video_path"] and Path(row["video_path"]).exists():
+        upsert(con, row["pageid"], video_id=None, posts=None, status="rendered", reason=note)
+        print(f"  {note}; the video is back in the Queue")
     else:
         delete_local(con, row["pageid"], note)
-        print("  deleted from YouTube and locally")
+        print(f"  {note}, and deleted here")
+    if failed:
+        raise SystemExit(f"couldn't delete from {', '.join(PLATFORMS.get(p, p) for p in failed)}")
+
+
+def delete_youtube(video_id):
+    from googleapiclient.errors import HttpError
+    try:
+        youtube(YT_MANAGE).videos().delete(id=video_id).execute()
+    except HttpError as e:
+        if e.resp.status != 404:  # 404 = already gone, carry on
+            raise
+
+
+def delete_meta(post_id):
+    """Delete a Facebook Reel or an Instagram post (Instagram needs the instagram_manage_contents permission)."""
+    try:
+        http_json(urllib.request.Request(GRAPH + post_id + "?" + urllib.parse.urlencode({"access_token": secret(META_FILE)["token"]}),
+                                         method="DELETE"))
+    except RuntimeError as e:
+        if "does not exist" in str(e):  # already gone
+            return
+        if "permission" in str(e).lower() and "instagram" in str(e).lower():
+            raise RuntimeError(f"{e} (make a new Meta key that includes instagram_manage_contents)") from None
+        raise
 
 
 # ---------- publishing: YouTube, Facebook, Instagram, TikTok ----------
@@ -5321,6 +5419,9 @@ def selftest():
     saved, BRAND["prompts"] = BRAND.get("prompts"), {"script": "Be funny about {title} }{"}
     global BRIEF, FIXED_TITLE
     assert briefed("P") == "P"
+    q, rest = own_quiz("Space\nQ: Biggest planet?\nA) Mars\nB) Jupiter *\nC) Venus\n2. Closest star?\n- Sun\n- Sirius\n- Vega\nAnswer: A")
+    assert rest == "Space" and [x["answer"] for x in q] == ["Jupiter", "Sun"] and q[1]["options"] == ["Sun", "Sirius", "Vega"], q
+    assert own_quiz("why is the sky blue") == ([], "why is the sky blue")
     assert parse_brief("why do cats purr") == ("why do cats purr", "", "")
     assert parse_brief("title: Purr  Power\nContext: for kids\nshort and fun\nTopic: why do cats purr") == (
         "why do cats purr", "Purr Power", "for kids\nshort and fun")
@@ -5400,6 +5501,7 @@ def main():
     vt = sub.add_parser("voicetest"); vt.add_argument("--text")
     up = sub.add_parser("unpublish"); up.add_argument("--ep", type=int, required=True)
     up.add_argument("--keep-local", action="store_true")
+    up.add_argument("--only", help="comma-separated platforms to delete from (youtube,facebook,instagram); default all")
     rr = sub.add_parser("rerender"); rr.add_argument("--ep", type=int, required=True)
     rr.add_argument("--repick-images", action="store_true", help="choose new images from what the script mentions")
     rr.add_argument("--recording", action="store_const", const="recording", dest="narration", help="use your recorded narration")
@@ -5483,7 +5585,7 @@ def main():
     elif args.cmd == "voicetest":
         voicetest(args.text)
     elif args.cmd == "unpublish":
-        unpublish(con, args.ep, args.keep_local)
+        unpublish(con, args.ep, args.keep_local, [p.strip() for p in args.only.split(",")] if args.only else None)
     elif args.cmd == "rerender":
         rerender(con, args.ep, args.repick_images, args.narration)
     elif args.cmd == "discover" and args.source in ("ideas", "trending") and not args.topic:
