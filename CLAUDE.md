@@ -170,7 +170,9 @@ the quiz keeps its parts in meta `items` (name, text, image if any), edited in t
   the notes (`in_text()`), names the answer and neither wrong option, and from which the local model, shown only that
   sentence, picks the same option. Fewer than three = the video fails. Meta `quiz`: question, options, answer, quote.
   The creator can write the questions instead (`own_quiz()`: `Q:` lines, three options `A)`/`-`, the answer marked `*` or
-  `Answer: B`): no research or checks, credited "Questions by <channel>".
+  `Answer: B`; options may share a line): no research or checks, credited "Questions by <channel>". Its topic is the
+  box's other text (or `Topic:`), else the writer names it and a title from the questions (`OWN_QUIZ_PROMPT`); the
+  row's `ref` keeps the whole text so Remake makes the same quiz.
   The studio edits questions, options and the answer (`quizEditor`/`wireQuiz`, `POST /api/quiz`, then `rerender`); a
   changed or added question loses its quote and is shown as the owner's own.
 - **guess** (`make_guess`): the model lists well-known examples of the topic as Wikipedia titles; each is used only if

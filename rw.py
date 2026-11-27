@@ -3557,6 +3557,14 @@ QUIZ_ANS = re.compile(r"^\s*(?:answer|correct|ans)\s*[:=-]\s*(.+?)\s*$", re.I)
 QUIZ_MARK = re.compile(r"\s*(?:\*|✓|✔|\((?:correct|answer|right)\))\s*$", re.I)
 
 
+OWN_QUIZ_PROMPT = """These are the questions of a quiz video:
+{questions}
+Name what the quiz is about in 2 to 5 words, as it would follow "Five questions on" (e.g. "the solar system",
+"world capitals", "famous inventors"), and write a YouTube title of at most 70 characters that makes people want to
+test themselves, without claiming anything about the answers.
+Reply as JSON: {{"topic": "...", "title": "..."}}"""
+
+
 def own_quiz(text):
     """Questions the creator wrote, from text like
         Q: Which planet is the biggest?      (or "1." / "Q1:")
@@ -3600,17 +3608,25 @@ def make_quiz(con, text="", count=None):
     """A quiz video on a topic: research it, write questions the research proves (quiz_questions), then voice and
     render. Always made straight away; the questions can be edited in the studio afterwards. The number of questions
     follows the channel's longest video; a long quiz reads many more pages, since every question needs its own fact."""
-    before = dict(ai_used)
-    mine, text = own_quiz(text or "")
+    before, raw = dict(ai_used), text or ""
+    mine, text = own_quiz(raw)
     if mine:  # the creator's own questions: no research, no checks, theirs to vouch for
-        topic = text or FIXED_TITLE or mine[0]["question"]
         print(f"your quiz: {len(mine)} question{'s' if len(mine) > 1 else ''}")
+        named = ""
+        if not text:  # no topic given: the writer names it from the questions (a label, not a fact)
+            try:
+                r = llm(OWN_QUIZ_PROMPT.format(questions="\n".join("- " + q["question"] for q in mine)), 0.3)
+                text, named = str(r.get("topic") or "").strip().rstrip(".")[:60], str(r.get("title") or "").strip()[:90]
+                print(f"  about: {text or '?'}")
+            except Exception as e:
+                print(f"  couldn't name the topic ({e})")
+        topic = text or "general knowledge"
         pid, ep, _ = new_video(con, f"quiz:own:{topic}")
         m = dict(ep=ep, pageid=pid, origin="quiz", article_title=topic, description="",
-                 title=f"Can you answer these {len(mine)} questions?" if len(mine) > 1 else "Can you answer this?", quiz=mine,
+                 title=named or (f"Can you answer these {len(mine)} questions?" if len(mine) > 1 else "Can you answer this?"), quiz=mine,
                  script="", images=[], tags=[w for w in re.findall(r"[a-z0-9]+", topic.lower()) if len(w) > 3][:5],
                  url="", credit=f"Questions by {BRAND['channel']}.", source_label=f"Questions by {BRAND['channel']}")
-        return make_format(con, m, text or "own quiz", before)
+        return make_format(con, m, raw, before)  # the whole text, so Remake makes the same quiz
     topic = text.strip() or random_topic()
     count = count or quiz_count()
     print(f"quiz on: {topic} ({count} questions)\n  researching…")
