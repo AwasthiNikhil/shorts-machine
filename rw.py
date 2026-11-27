@@ -3566,7 +3566,10 @@ def own_quiz(text):
         Answer: B                            (…or name it: the letter or the words)
     -> (questions as meta quiz entries, the lines that aren't part of a question). No question lines = ([], text)."""
     qs, rest, cur = [], [], None
-    for line in text.splitlines():
+    lines = []
+    for line in text.replace("\\*", "*").splitlines():  # "\*" is a star escaped by a Markdown editor
+        lines += re.split(r"\s+(?=\(?[A-Ca-c][.):]\s)", line) if QUIZ_OPT.match(line) else [line]  # "A) x B) y C) z" on one line
+    for line in lines:
         if (m := QUIZ_Q.match(line)) and not QUIZ_OPT.match(line):
             cur = dict(question=m[1].strip(), options=[], letters=[], answer="")
             qs.append(cur)
@@ -5422,6 +5425,8 @@ def selftest():
     q, rest = own_quiz("Space\nQ: Biggest planet?\nA) Mars\nB) Jupiter *\nC) Venus\n2. Closest star?\n- Sun\n- Sirius\n- Vega\nAnswer: A")
     assert rest == "Space" and [x["answer"] for x in q] == ["Jupiter", "Sun"] and q[1]["options"] == ["Sun", "Sirius", "Vega"], q
     assert own_quiz("why is the sky blue") == ([], "why is the sky blue")
+    q, _ = own_quiz("Q: Closest to the Sun?\nA) Earth B) Mercury \\* C) Mars\nQ: Blue planet?\nA) Uranus\nB) Earth*\nC) Mars")
+    assert [(x["options"], x["answer"]) for x in q] == [(["Earth", "Mercury", "Mars"], "Mercury"), (["Uranus", "Earth", "Mars"], "Earth")], q
     assert parse_brief("why do cats purr") == ("why do cats purr", "", "")
     assert parse_brief("title: Purr  Power\nContext: for kids\nshort and fun\nTopic: why do cats purr") == (
         "why do cats purr", "Purr Power", "for kids\nshort and fun")
