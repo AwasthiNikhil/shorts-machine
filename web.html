@@ -2590,7 +2590,7 @@ async function loadSettings() {
   $("#logoState").textContent = j.logo ? "Using uploaded logo image" : "";
   $("#logoRm").hidden = !j.logo;
   $("#musicRm").hidden = !j.music;
-  S.schedule = j.schedule; schLoaded = j.schedule_loaded; savedSchedule = JSON.stringify(j.schedule);
+  S.schedule = j.schedule; schLoaded = j.schedule_loaded; schLeft = j.schedule_leftovers || []; shellKeys = j.shell_only_keys || []; savedSchedule = JSON.stringify(j.schedule);
   $("#schLog").hidden = !j.auto_log.length; $("#schLog").textContent = "Recent automated runs\n" + j.auto_log.join("\n");
   renderFontRoles(); renderSchedule(); outputs(); setDirty(false);
   $("#previewImg").src = "/data/preview.png?t=" + Date.now();
@@ -2839,7 +2839,7 @@ $("#sampleFile").onchange = e => e.target.files[0] && uploadSample(e.target.file
 
 // ---- automation ----
 const DAY_NAMES = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-let schLoaded = false, savedSchedule = "";
+let schLoaded = false, savedSchedule = "", schLeft = [], shellKeys = [];
 function nextRun(times, days) {
   if (!times.length || !days.length) return null;
   const now = new Date();
@@ -2873,10 +2873,14 @@ function renderSchedule() {
   $("#schReview").value = sch.review_url || "";
   const changed = JSON.stringify(sch) !== savedSchedule;
   const status = (on, next, what) => !on ? "Off" : changed ? `<span class="dirty">Not active yet: click Save to install the schedule</span>` :
-    schLoaded ? `<b style="color:var(--ok)">Active</b> · next ${what} ${whenText(next)}` : `<span style="color:var(--bad)">Saved but the launchd job isn't loaded: click Save again</span>`;
+    schLoaded ? `<b style="color:var(--ok)">Active</b> · next ${what} ${whenText(next)}` : `<span style="color:var(--bad)">Saved but the system's scheduler doesn't have it: click Save again</span>`;
+  const warn = [schLeft.length && !changed ? `<span style="color:var(--bad)">Turned off here, but the ${schLeft.map(l => l === "auto" ? "making" : "publishing").join(" and ")} job${schLeft.length > 1 ? "s are" : " is"} still installed and still run${schLeft.length > 1 ? "" : "s"}. <button class="btn sm" type="button" id="schFix">Remove it now</button></span>` : "",
+    shellKeys.length && (sch.enabled || mode === "times") ? `<span style="color:var(--bad)">Scheduled runs can't see ${shellKeys.join(", ")}: ${shellKeys.length > 1 ? "they're" : "it's"} only in your shell (e.g. ~/.zshrc), so they write with the small local model. Save the key in <a href="/connectors/ai">Connectors → AI model</a>.</span>` : ""].filter(Boolean).join("<br>");
   $("#schStatus").innerHTML = status(sch.enabled, sch.enabled && nextRun(sch.times, sch.days), "video made");
   $("#pubStatus").innerHTML = mode === "after" ? (sch.enabled ? "Each video is published by the run that makes it" : "Off: turn on the making schedule above, or choose its own times")
     : status(mode === "times", nextRun(sch.publish_times || [], sch.publish_days || []), "publish");
+  if (warn) $("#schStatus").innerHTML += "<br>" + warn;
+  if ($("#schFix")) $("#schFix").onclick = () => exec("schedule");
 }
 $("#schReviewTest").onclick = () => { const u = $("#schReview").value.trim(); if (!/^https?:\/\/\S+\.\S+$/.test(u)) return termLine("! type a web link (https://…) first", "err"); exec("pingtest " + quote(u)); };
 function readSchedule() {
@@ -2911,7 +2915,7 @@ $("#schDry").onclick = async () => { if (await saveSettings() && await exec("aut
 $("#pubDry").onclick = async () => { if (await saveSettings() && await exec("publishnext --dry-run")) { await waitJob(); } };
 async function refreshScheduleStatus() {
   const j = await (await fetch("/api/settings")).json();
-  schLoaded = j.schedule_loaded; savedSchedule = JSON.stringify(j.schedule);
+  schLoaded = j.schedule_loaded; schLeft = j.schedule_leftovers || []; shellKeys = j.shell_only_keys || []; savedSchedule = JSON.stringify(j.schedule);
   $("#schLog").hidden = !j.auto_log.length; $("#schLog").textContent = "Recent automated runs\n" + j.auto_log.join("\n");
   renderSchedule();
 }

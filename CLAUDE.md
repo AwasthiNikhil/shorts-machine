@@ -67,6 +67,10 @@ the long one has a `video_id` (`full_video_line()`).
 Unpublish (`unpublish()`, `--only youtube,facebook,instagram`, the "Delete from…" panel) deletes from each chosen platform
 (`delete_youtube()`, `delete_meta()`: Graph DELETE; Instagram needs `instagram_manage_contents`) and forgets that post;
 a video still on some platform stays uploaded (out of the Queue), one gone from all returns to the Queue or is deleted.
+Scheduled runs (`auto()`): `auto_make()` tries up to `AUTO_TRIES` ideas (a failed one is marked failed, so the next try
+takes another); each run logs `writer_note()` (which AI, and why not the chosen one). Schedulers don't load the shell
+profile, so keys only in `~/.zshrc` are invisible to them (`shell_only_keys()`); `schedule_leftovers()` finds installed
+jobs the saved schedule no longer wants. The Schedule page warns about both.
 Moving to another Mac (Settings → Move to another computer): `./rw export [--no-videos]` (`export_all()`) zips `USER_DATA`
 (every channel's brand, data, work, out, brand/, secrets/, plus media/ and prompts/; never code, venvs or models) into
 `exports/` (git-ignored; DBs copied with sqlite's backup, shell-only keys added as saved keys, a manifest with the old

@@ -4666,7 +4666,11 @@ def make_from_ideabank(con, fallback=""):
     if row["brief"] and not (BRIEF or FIXED_TITLE):
         b = json.loads(row["brief"])
         BRIEF, FIXED_TITLE = b.get("brief", ""), b.get("title", "")
-    pid = FORMATS[BRAND["video_type"]][0](con, row["ref"] or row["title"])
+    try:
+        pid = FORMATS[BRAND["video_type"]][0](con, row["ref"] or row["title"])
+    except Exception as e:  # so the next try takes the next idea, not this one again
+        upsert(con, row["pageid"], status="failed", reason=f"{type(e).__name__}: {e}"[:300])
+        raise
     ep = con.execute("select ep from pages where pageid=?", (pid,)).fetchone()["ep"]
     upsert(con, row["pageid"], status="skipped", reason=f"made into EP {ep:03d}")
     return pid
@@ -4791,6 +4795,20 @@ def schedule_apply():
     print(f"making videos: {when(sch['times'], sch['days']) if sch['enabled'] else 'off'}")
     print(f"publishing: {when(sch['publish_times'], sch['publish_days']) if separate_publishing(sch) else 'right after each is made' if sch['enabled'] and sch['upload'] else 'off'}"
           "; log data/auto.log")
+
+
+def schedule_leftovers():
+    """Jobs installed in the system's scheduler that this channel's saved schedule no longer wants (e.g. it was turned
+    off but the change was never applied): they still run."""
+    import subprocess
+    unwanted = [label for label, want in wanted_jobs().items() if not want]
+    if MAC:
+        paths = {LAUNCH_LABEL: LAUNCH_PLIST, PUBLISH_LABEL: PUBLISH_PLIST}
+        return [l for l in unwanted if paths[l].exists() or subprocess.run(["launchctl", "print", f"gui/{os.getuid()}/{l}"], capture_output=True).returncode == 0]
+    if WIN:
+        return [l for l in unwanted if win_tasks(l)]
+    cron = crontab_now()
+    return [l for l in unwanted if any(x.endswith(f"# shortsmachine:{l}") for x in cron)]
 
 
 def schedule_loaded():
@@ -4945,22 +4963,17 @@ def auto(con, dry_run=False):
         plan += ("; it waits in the Queue for a publishing time (" + ", ".join(sch["publish_times"]) + ")" if separate_publishing(sch) else
                  f"; then {'upload ' + which + (', public at ' + when + ' UTC' if when else ', private') if sch['upload'] else 'no upload'}")
         print(plan)
+        print(f"AI: {writer_note()}")
         if dry_run:
             return
-        if clips_channel():
-            pid = make_clips(con, sch["fallback_arg"] or random_topic(), draft=False)  # nobody is there to pick clips
-        elif BRAND.get("video_type") in FORMATS:
-            pid = make_from_ideabank(con, sch["fallback_arg"])
-        elif row:
-            pid = row["pageid"]
-        elif not sch["fallback_arg"]:  # nothing set for empty runs: your topics and what's trending in them
-            pid = next_ideas(con, 1)[0]
-        elif sch["fallback"] == "wikipedia":  # a topic you typed
-            pid = brainstorm(con, sch["fallback_arg"], "any", 1)[0]
-        else:
-            pid = discover_source(con, sch["fallback"], 1, sch["fallback_arg"] or None)[0]
-        if not clips_channel() and BRAND.get("video_type") not in FORMATS:
-            make(con, pid)
+        for attempt in range(1, AUTO_TRIES + 1):  # an idea whose research has no answer fails; the slot goes to the next one
+            try:
+                pid = auto_make(con, sch)
+                break
+            except (RuntimeError, ValueError, IndexError) as e:
+                if attempt == AUTO_TRIES:
+                    raise
+                print(f"  that one failed ({str(e)[:160]}); trying another idea ({attempt + 1} of {AUTO_TRIES})")
         if sch["upload"] and not separate_publishing(sch):
             pick = (f"select ep from pages where status='rendered' {UPLOAD_ORDER} limit 1" if sch["pick"] == "order"
                     else f"select ep from pages where pageid={int(pid)}")
@@ -4970,6 +4983,46 @@ def auto(con, dry_run=False):
         notify(f"Automated run failed: {e}")
         print(f"=== failed: {type(e).__name__}: {e}")
         raise
+
+
+AUTO_TRIES = 3  # ideas a scheduled run tries before it gives up
+
+
+def auto_make(con, sch):
+    """Make one video the way a scheduled run does: the next idea (or a found one), made straight away. -> pageid"""
+    if clips_channel():
+        return make_clips(con, sch["fallback_arg"] or random_topic(), draft=False)  # nobody is there to pick clips
+    if BRAND.get("video_type") in FORMATS:
+        return make_from_ideabank(con, sch["fallback_arg"])
+    row = con.execute(f"select pageid from pages where status='queued' {QUEUE_ORDER} limit 1").fetchone()
+    if row:
+        pid = row["pageid"]
+    elif not sch["fallback_arg"]:  # nothing set for empty runs: your topics and what's trending in them
+        pid = next_ideas(con, 1)[0]
+    elif sch["fallback"] == "wikipedia":  # a topic you typed
+        pid = brainstorm(con, sch["fallback_arg"], "any", 1)[0]
+    else:
+        pid = discover_source(con, sch["fallback"], 1, sch["fallback_arg"] or None)[0]
+    make(con, pid)  # a failure marks the idea failed, so the next try takes another
+    return pid
+
+
+def writer_note():
+    """Which model writes and researches in this run, and why, for the run's log."""
+    want, who = BRAND.get("ai") or "gemini", writer()
+    if who == want:
+        return f"{who}" + (" (researches with web search)" if who in ("gemini", "claude") else "; research reads the web itself")
+    shell = {"gemini": "GEMINI_API_KEY", "claude": "ANTHROPIC_API_KEY"}.get(want)
+    return (f"local model, not {want}: no key in this run" + (f" ({shell} is only in your shell, which scheduled runs can't see;"
+            " save the key in Connectors → AI model)" if shell else ""))
+
+
+def shell_only_keys():
+    """Keys set in the shell but not saved in secrets/: the studio sees them, scheduled runs (launchd, cron, Task
+    Scheduler) don't."""
+    saved = {"GEMINI_API_KEY": GEMINI_KEY_FILE.exists(), "ANTHROPIC_API_KEY": CLAUDE_KEY_FILE.exists(),
+             "PEXELS_API_KEY": bool(secret(SECRETS / "stock.json").get("pexels")), "PIXABAY_API_KEY": bool(secret(SECRETS / "stock.json").get("pixabay"))}
+    return [k for k, ok in saved.items() if os.environ.get(k, "").strip() and not ok]
 
 
 def preview(con):
