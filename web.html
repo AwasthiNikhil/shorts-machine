@@ -1433,11 +1433,18 @@ function quizWriter() {
     <div id="quizList" style="display:grid;gap:8px"></div>
     <textarea id="qwText" hidden spellcheck="false" style="min-height:320px;font-family:ui-monospace,Menlo,monospace" placeholder="Q: Which planet is the biggest?&#10;A) Mars&#10;B) Jupiter *&#10;C) Venus&#10;&#10;Q: …"></textarea>
     <div class="btns" style="margin-top:12px;align-items:center"><button class="btn" id="quizAdd" type="button">Add a question</button>
+      <span class="seg" id="qwShape" role="group" aria-label="Video shape"><button type="button" data-shape="short">Short</button><button type="button" data-shape="long">Long</button></span>
       <button class="btn primary" id="qwMake" type="button">Make the video</button>
-      <span class="hint" style="margin:0">${pickedShape() === "long" ? "Long video (16:9)" : "Short (9:16): about 5 questions fit"} · change it with Short/Long in the Make box · your questions aren't checked</span></div></div></div>`;
+      <span class="hint" id="qwShapeHint" style="margin:0"></span></div></div></div>`;
   dlg.showModal();
   const read = quizForm(qz, false), text = $("#qwText");
-  let mode = "form";
+  let mode = "form", shape = pickedShape();
+  const showShape = () => {
+    document.querySelectorAll("#qwShape button").forEach(b => b.classList.toggle("on", b.dataset.shape === shape));
+    $("#qwShapeHint").textContent = (shape === "long" ? `Long video (16:9), up to ${Math.round(longSeconds / 60)} minutes` : "Short (9:16): about 5 questions fit") + " · your questions aren't checked";
+  };
+  showShape();
+  $("#qwShape").onclick = e => { const b = e.target.closest("button"); if (b) { shape = b.dataset.shape; showShape(); } };
   async function fromText() {  // the text into the form's questions; false if it can't be read
     const res = await fetch("/api/quiz_parse", {method: "POST", headers: {"Content-Type": "application/json", "X-RW": "1"}, body: JSON.stringify({text: text.value})});
     const r = await res.json();
@@ -1465,7 +1472,7 @@ function quizWriter() {
     if (!qz.length || bad >= 0) { if (mode === "text") show("form"); return termLine(`! question ${bad + 1} needs its words, three different options and the right one ticked`, "err"); }
     const body = ($("#qwTopic").value.trim() ? `Topic: ${$("#qwTopic").value.trim()}\n\n` : "") + qz.map(q => `Q: ${q.question}\n` + q.options.map((o, j) => `${"ABC"[j]}) ${o}`).join("\n") + `\nAnswer: ${"ABC"[q.options.indexOf(q.answer)]}`).join("\n\n")
       + ($("#qwTitle").value.trim() ? `\nTitle: ${$("#qwTitle").value.trim()}` : "");
-    dlg.close(); exec("run" + shapeFlag(pickedShape()) + " " + quote(body));
+    dlg.close(); exec("run" + shapeFlag(shape) + " " + quote(body));
   };
 }
 // ---------------- guess, on this day, countdowns, word of the day: edit each entry's name and words ----------------
