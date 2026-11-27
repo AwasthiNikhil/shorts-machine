@@ -1299,13 +1299,15 @@ def write_script(title, text, prompt="script", check=True, answer=""):
             r = llm(briefed(REVISE_PROMPT.format(n=n, action=action, text=notes, script=s["script"],
                                                  tags=json.dumps(s.get("tags", [])))))
             s = {**s, **{k: v for k, v in r.items() if v}}
+        if isinstance(s.get("script"), list):  # models sometimes send the narration as a list of sentences
+            s["script"] = " ".join(str(x).strip() for x in s["script"])
         n = len(str(s.get("script", "")).split())
         if FIXED_TITLE:
             s["title"] = FIXED_TITLE
         if lo <= n <= hi and 0 < len(str(s.get("title", ""))) <= (100 if FIXED_TITLE else 70):
             s["tags"] = [str(t) for t in s.get("tags", [])][:8]
             c = llm(CHECK_PROMPT.format(text=notes, script=s["script"]), 0.1) if check else {}
-            fixed = str(c.get("script", ""))
+            fixed = " ".join(map(str, c["script"])) if isinstance(c.get("script"), list) else str(c.get("script", ""))
             if c.get("errors") and lo <= len(fixed.split()) <= hi:
                 print("  fact-check fixed: " + "; ".join(map(str, c["errors"]))[:300])
                 s["script"] = fixed
