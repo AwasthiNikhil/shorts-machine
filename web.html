@@ -874,13 +874,13 @@ body[data-vtype=clips] [data-for=explainer], body[data-vtype=explainer] [data-fo
   <aside>
     <div class="actions">
       <div>
-        <h4>Make a video</h4>
+        <h4 style="display:flex;justify-content:space-between;align-items:center">Make a video
+          <button class="btn sm" id="writeQuiz" hidden style="text-transform:none;letter-spacing:0" title="Type your own questions and options, then make the video">✎ Write your own quiz</button></h4>
         <textarea id="input" class="make" rows="5" placeholder="Ask a question, name a topic, paste a paragraph or a link.&#10;&#10;Or take control:&#10;Title: Your Cat Is Secretly a Liquid&#10;Context: playful, for kids; open with a cat in a jar" aria-label="What to make a video from"></textarea>
         <div class="row" style="margin-top:8px">
           <span class="seg" id="shape" role="group" aria-label="Video shape" title="Short: vertical 9:16, a YouTube Short. Long: widescreen 16:9, several minutes (lengths in Settings → Videos)."><button type="button" data-shape="short" class="on">Short</button><button type="button" data-shape="long">Long</button></span>
           <button class="btn primary" id="makeNow" title="Make it now. Empty: the next idea in the ideabank, else a random page">Make now</button>
           <button class="btn" id="newEdit" data-for="clips" title="Start an empty video and build it yourself in the editor. Links typed above are fetched into it.">New edit</button>
-          <button class="btn" id="writeQuiz" hidden title="Type your own questions and options, then make the video">Write a quiz</button>
           <button class="btn" id="saveIdea" data-for="explainer" title="Save it to the ideabank for later">Save idea</button>
         </div>
         <div class="hint" data-for="explainer">Questions and topics are researched, a paragraph becomes the script, and a link is made into a video. Paste several links, one per line, to save each as an idea. A feed, site or category link fills the ideabank instead. Leave it empty to make the next idea.<br>To steer it, add lines <b>Title:</b> (used exactly) and <b>Context:</b> (angle, tone, audience, points to cover). A title alone is also the topic; put the subject on its own line or after <b>Topic:</b> if it differs. Saved ideas keep them.</div>
@@ -1400,10 +1400,10 @@ function quizForm(qz, locked) {  // the question boxes in #quizList; returns rea
   const list = $("#quizList"), dis = locked ? "disabled" : "";
   function draw() {
     list.innerHTML = qz.map((q, k) => `<div class="box" data-k="${k}" style="display:grid;gap:6px">
-      <div style="display:flex;gap:8px;align-items:center"><b>${k + 1}</b><input class="edit qq" maxlength="160" value="${esc(q.question)}" placeholder="The question" ${dis}>
+      <div style="display:flex;gap:8px;align-items:center;min-width:0"><b>${k + 1}</b><input class="edit qq" style="flex:1;min-width:0;width:auto" maxlength="160" value="${esc(q.question)}" placeholder="The question" ${dis}>
         ${locked ? "" : `<button class="btn" data-rm type="button" title="Remove this question">×</button>`}</div>
       ${q.options.map((o, j) => `<label style="display:flex;gap:8px;align-items:center"><input type="radio" name="qa${k}" value="${j}" ${o && o === q.answer ? "checked" : ""} ${dis} title="This one is the answer" style="accent-color:var(--accent)">
-        <input class="edit qo" data-j="${j}" maxlength="60" value="${esc(o)}" placeholder="Option ${"ABC"[j]}" ${dis}></label>`).join("")}
+        <input class="edit qo" style="flex:1;min-width:0;width:auto" data-j="${j}" maxlength="60" value="${esc(o)}" placeholder="Option ${"ABC"[j]}" ${dis}></label>`).join("")}
       <div class="hint" style="margin:0">${q.quote && q.was === q.question + "|" + q.answer ? `Proof from the research: “${esc(q.quote)}”` : "Yours: not checked against the research."}</div></div>`).join("");
   }
   const read = () => list.querySelectorAll("[data-k]").forEach(box => {  // the fields back into qz
@@ -1420,39 +1420,52 @@ function quizForm(qz, locked) {  // the question boxes in #quizList; returns rea
   return read;
 }
 // ---------------- write a quiz yourself: the same question boxes, then make the video ----------------
+const quizAsText = qz => qz.filter(q => q.question || q.options.some(Boolean)).map(q => `Q: ${q.question}\n`
+  + q.options.map((o, j) => `${"ABC"[j]}) ${o}${o && o === q.answer ? " *" : ""}`).join("\n")).join("\n\n");
 function quizWriter() {
   const qz = [{question: "", options: ["", "", ""], answer: "", quote: "", was: null}];
-  $("#dlgBody").innerHTML = `<div class="detail" style="display:block;width:min(760px,92vw)"><div class="info" style="max-height:88vh">
+  $("#dlgBody").innerHTML = `<div class="detail" style="display:block"><div class="info" style="max-height:88vh;overflow-x:hidden">
     <h2>Write a quiz</h2>
     <h5>YouTube title <span style="text-transform:none;letter-spacing:0">· optional: left empty, the writer suggests one</span></h5><input class="edit" id="qwTitle" maxlength="100">
     <h5>Topic <span style="text-transform:none;letter-spacing:0">· optional: said in the intro, "Five questions on …"; left empty, the writer names it</span></h5><input class="edit" id="qwTopic" maxlength="60" placeholder="the planets">
-    <h5>Questions <span style="text-transform:none;letter-spacing:0">· tick the right option</span></h5>
+    <h5 style="display:flex;justify-content:space-between;align-items:center"><span>Questions <span id="qwHow" style="text-transform:none;letter-spacing:0">· tick the right option</span></span>
+      <span class="seg" id="qwMode" role="group" aria-label="Edit as" style="text-transform:none;letter-spacing:0"><button type="button" data-m="form" class="on">Form</button><button type="button" data-m="text">Text</button></span></h5>
     <div id="quizList" style="display:grid;gap:8px"></div>
-    <details id="qwPasteBox" style="margin-top:8px"><summary class="hint" style="cursor:pointer">Paste questions from a document</summary>
-      <textarea id="qwPaste" style="min-height:120px;margin:6px 0" placeholder="Q: Which planet is the biggest?&#10;A) Mars&#10;B) Jupiter *&#10;C) Venus"></textarea>
-      <button class="btn" id="qwPasteGo" type="button">Add these questions</button></details>
+    <textarea id="qwText" hidden spellcheck="false" style="min-height:320px;font-family:ui-monospace,Menlo,monospace" placeholder="Q: Which planet is the biggest?&#10;A) Mars&#10;B) Jupiter *&#10;C) Venus&#10;&#10;Q: …"></textarea>
     <div class="btns" style="margin-top:12px;align-items:center"><button class="btn" id="quizAdd" type="button">Add a question</button>
       <button class="btn primary" id="qwMake" type="button">Make the video</button>
-      <span class="hint" style="margin:0">${pickedShape() === "long" ? "Long video (16:9)" : "Short (9:16): about 5 questions fit"}: change it with Short/Long in the Make box. Your questions aren't checked.</span></div></div></div>`;
+      <span class="hint" style="margin:0">${pickedShape() === "long" ? "Long video (16:9)" : "Short (9:16): about 5 questions fit"} · change it with Short/Long in the Make box · your questions aren't checked</span></div></div></div>`;
   dlg.showModal();
-  const read = quizForm(qz, false);
-  $("#qwPasteGo").onclick = async () => {
-    read();
-    const res = await fetch("/api/quiz_parse", {method: "POST", headers: {"Content-Type": "application/json", "X-RW": "1"}, body: JSON.stringify({text: $("#qwPaste").value})});
+  const read = quizForm(qz, false), text = $("#qwText");
+  let mode = "form";
+  async function fromText() {  // the text into the form's questions; false if it can't be read
+    const res = await fetch("/api/quiz_parse", {method: "POST", headers: {"Content-Type": "application/json", "X-RW": "1"}, body: JSON.stringify({text: text.value})});
     const r = await res.json();
-    if (!res.ok) return termLine("! " + r.error, "err");
-    const fresh = r.quiz.map(q => ({...q, was: null}));
-    qz.splice(0, qz.length, ...qz.filter(q => q.question || q.options.some(Boolean)), ...fresh);
+    if (!res.ok) { termLine("! " + r.error, "err"); text.focus(); return false; }
+    qz.splice(0, qz.length, ...r.quiz.map(q => ({...q, was: null})));
     if (r.topic && !$("#qwTopic").value) $("#qwTopic").value = r.topic.split("\n")[0].slice(0, 60);
-    $("#qwPaste").value = ""; $("#qwPasteBox").open = false; read.draw();
+    return true;
+  }
+  function show(m) {
+    mode = m;
+    document.querySelectorAll("#qwMode button").forEach(b => b.classList.toggle("on", b.dataset.m === m));
+    $("#quizList").hidden = $("#quizAdd").hidden = m === "text"; text.hidden = m !== "text";
+    $("#qwHow").textContent = m === "text" ? "· Q: then three options (A) B) C), or on one line); put * after the right one. Paste from any document." : "· tick the right option";
+    if (m === "form") read.draw(); else text.focus();
+  }
+  $("#qwMode").onclick = async e => {
+    const m = e.target.closest("button")?.dataset.m;
+    if (!m || m === mode) return;
+    if (m === "text") { read(); text.value = quizAsText(qz); show("text"); }
+    else if (!text.value.trim() || await fromText()) { if (!text.value.trim()) qz.splice(0, qz.length, {question: "", options: ["", "", ""], answer: "", quote: "", was: null}); show("form"); }
   };
-  $("#qwMake").onclick = () => {
-    read();
+  $("#qwMake").onclick = async () => {
+    if (mode === "text") { if (!await fromText()) return; } else read();
     const bad = qz.findIndex(q => !q.question || q.options.some(o => !o) || new Set(q.options.map(o => o.toLowerCase())).size < 3 || !q.answer);
-    if (!qz.length || bad >= 0) return termLine(`! question ${bad + 1} needs its words, three different options and the right one ticked`, "err");
-    const text = ($("#qwTopic").value.trim() ? `Topic: ${$("#qwTopic").value.trim()}\n\n` : "") + qz.map(q => `Q: ${q.question}\n` + q.options.map((o, j) => `${"ABC"[j]}) ${o}`).join("\n") + `\nAnswer: ${"ABC"[q.options.indexOf(q.answer)]}`).join("\n\n")
+    if (!qz.length || bad >= 0) { if (mode === "text") show("form"); return termLine(`! question ${bad + 1} needs its words, three different options and the right one ticked`, "err"); }
+    const body = ($("#qwTopic").value.trim() ? `Topic: ${$("#qwTopic").value.trim()}\n\n` : "") + qz.map(q => `Q: ${q.question}\n` + q.options.map((o, j) => `${"ABC"[j]}) ${o}`).join("\n") + `\nAnswer: ${"ABC"[q.options.indexOf(q.answer)]}`).join("\n\n")
       + ($("#qwTitle").value.trim() ? `\nTitle: ${$("#qwTitle").value.trim()}` : "");
-    dlg.close(); exec("run" + shapeFlag(pickedShape()) + " " + quote(text));
+    dlg.close(); exec("run" + shapeFlag(pickedShape()) + " " + quote(body));
   };
 }
 // ---------------- guess, on this day, countdowns, word of the day: edit each entry's name and words ----------------
@@ -2469,7 +2482,7 @@ function setVtype(t) {
   document.body.dataset.format = t || "";
   if (!setVtype.done && t) { setVtype.done = true; document.querySelectorAll("#shape button").forEach(b => b.classList.toggle("on", b.dataset.shape === defaultShape)); }  // each channel starts on its own default
   $("#writeQuiz").hidden = t !== "quiz";
-  $("#input").placeholder = t === "clips" ? "Type what to search for (funny cats), or paste video links" : t === "quiz" ? "Name a topic to make a quiz on (the solar system), or click Write a quiz to type your own questions" : t === "guess" ? "Name a kind of thing to guess from pictures (famous landmarks)" : t === "onthisday" ? "Leave empty for today, or type a date (25 December)" : t === "top" ? "Name what to count down (tallest mountains on Earth)" : t === "word" ? "Leave empty for today's word, or type a word (petrichor)" : t === "essay" ? "Name an idea or a shower thought (why does time feel faster as we age?)" : "Ask a question, name a topic, paste a paragraph or a link";
+  $("#input").placeholder = t === "clips" ? "Type what to search for (funny cats), or paste video links" : t === "quiz" ? "Name a topic to make a quiz on (the solar system), or click ✎ Write your own quiz (top right) to type your own questions" : t === "guess" ? "Name a kind of thing to guess from pictures (famous landmarks)" : t === "onthisday" ? "Leave empty for today, or type a date (25 December)" : t === "top" ? "Name what to count down (tallest mountains on Earth)" : t === "word" ? "Leave empty for today's word, or type a word (petrichor)" : t === "essay" ? "Name an idea or a shower thought (why does time feel faster as we age?)" : "Ask a question, name a topic, paste a paragraph or a link";
   if (t !== "clips") $("#input").placeholder += "\n\nOr take control:\nTitle: your exact title\nContext: angle, tone, who it's for, points to cover";
 }
 const SETTINGS_PAGES = {brand: ["Channel", "The name, look and words that go on every video."],
