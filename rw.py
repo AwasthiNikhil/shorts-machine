@@ -5099,6 +5099,121 @@ def delete_meta(post_id):
         raise
 
 
+# ---------- move to another Mac: one file with every channel, setting, key, sign-in and (optionally) video ----------
+EXPORTS = ROOT / "exports"
+EXPORT_MANIFEST = "shorts-machine-export.json"
+USER_DATA = ("brand.json", "brand", "data", "secrets", "prompts", "work", "out", "media", "workspaces")  # not the code or toolchain
+VIDEO_DIRS = ("work", "out", "media")  # left out of a settings-only export
+SHELL_KEYS = {"GEMINI_API_KEY": "gemini_api_key", "ANTHROPIC_API_KEY": "anthropic_api_key"}
+
+
+def export_all(videos=True):
+    """Everything the studio keeps, in exports/shorts-machine-<date>.zip: every channel's settings, voice sample, logo,
+    music, prompts, themes, ideabank and history, the AI and stock keys (also those only set in the shell), YouTube,
+    Meta and TikTok sign-ins, and unless videos=False the videos, their working files and the media library. The
+    toolchain and models are not in it: ./setup.sh (and ./rw imagemodel, ./rw pull) rebuild those on the new Mac.
+    -> the file. It holds keys and sign-ins: keep it private."""
+    import shutil, tempfile, zipfile
+    EXPORTS.mkdir(exist_ok=True)
+    out = EXPORTS / f"shorts-machine-{time.strftime('%Y%m%d-%H%M')}{'' if videos else '-settings'}.zip"
+
+    def keep(f):
+        rel = f.relative_to(ROOT).parts
+        if f.name in (".DS_Store",) or f.suffix in (".lock", ".pyc") or "__pycache__" in rel:
+            return False
+        return videos or not (rel[0] in VIDEO_DIRS or (rel[0] == "workspaces" and len(rel) > 2 and rel[2] in ("work", "out")))
+    files = []
+    for top in USER_DATA:
+        p = ROOT / top
+        files += [p] if p.is_file() else sorted(f for f in p.rglob("*") if f.is_file()) if p.is_dir() else []
+    files = [f for f in files if keep(f)]
+    channels = [json.loads(b.read_text()).get("channel", b.parent.name) for b in [ROOT / "brand.json"] + sorted(ROOT.glob("workspaces/*/brand.json"))
+                if b.exists()]
+    total, done = sum(f.stat().st_size for f in files), 0
+    print(f"exporting {len(channels)} channels ({', '.join(channels)}), {len(files)} files, {total / 1e9:.2f} GB"
+          + ("" if videos else ", without videos"))
+    stock = secret(SECRETS / "stock.json") | {n: k for n in STOCK if (k := os.environ.get(f"{n.upper()}_API_KEY", "").strip())}
+    tmp = Path(tempfile.mkdtemp())
+    try:
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, allowZip64=True) as z:
+            z.writestr(EXPORT_MANIFEST, json.dumps(dict(root=str(ROOT), made=time.strftime("%Y-%m-%d %H:%M"), videos=videos,
+                                                        channels=channels), indent=1))
+            step = max(1, total // 20)
+            for f in files:
+                name = f.relative_to(ROOT).as_posix()
+                if name == "secrets/stock.json":
+                    continue  # written below with the shell's keys added
+                src = f
+                if f.suffix == ".db":  # a consistent copy even while the studio writes to it
+                    src = tmp / f"{len(list(tmp.iterdir()))}.db"
+                    with sqlite3.connect(f) as a, sqlite3.connect(src) as b:
+                        a.backup(b)
+                z.write(src, name, compress_type=zipfile.ZIP_STORED if f.suffix.lower() in (".mp4", ".mp3", ".m4a", ".png", ".jpg", ".jpeg", ".webp", ".zip") else zipfile.ZIP_DEFLATED)
+                before, done = done, done + f.stat().st_size
+                if before // step != done // step:
+                    print(f"  {done / total:.0%}", flush=True)
+            for env, name in SHELL_KEYS.items():  # keys you keep in the shell (~/.zshrc) come along as saved keys
+                if (k := os.environ.get(env, "").strip()) and not (SECRETS / name).exists():
+                    z.writestr(f"secrets/{name}", k)
+            if stock:
+                z.writestr("secrets/stock.json", json.dumps(stock))
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    out.chmod(0o600)
+    print(f"saved: {out} ({out.stat().st_size / 1e9:.2f} GB)\n  it holds your keys and sign-ins: keep it private, and delete it once it's moved")
+    return out
+
+
+def export_info(path):
+    """The manifest of an export file, or None if it isn't one."""
+    import zipfile
+    try:
+        with zipfile.ZipFile(path) as z:
+            return json.loads(z.read(EXPORT_MANIFEST))
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile):
+        return None
+
+
+def import_all(path):
+    """Unpack an export_all() file into this studio (files of the same name are replaced), then point the paths it
+    recorded at this folder, so videos and pictures are found even if the project lives somewhere else here."""
+    import shutil, zipfile
+    man = export_info(path)
+    if not man:
+        raise SystemExit(f"{path} isn't a Shorts Machine export")
+    old, new, root = man["root"].rstrip("/"), str(ROOT), ROOT.resolve()
+    print(f"importing {', '.join(man['channels'])} (exported {man['made']}{'' if man['videos'] else ', without videos'})")
+    with zipfile.ZipFile(path) as z:
+        infos = [i for i in z.infolist() if not i.is_dir() and i.filename != EXPORT_MANIFEST]
+        for k, info in enumerate(infos, 1):
+            dest = (ROOT / info.filename).resolve()
+            if info.filename.split("/")[0] not in USER_DATA or root not in dest.parents:
+                print(f"  skipped {info.filename}")  # only the studio's own folders, never outside this one
+                continue
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with z.open(info) as src, open(dest, "wb") as dst:
+                shutil.copyfileobj(src, dst, 1 << 20)
+            if "secrets" in Path(info.filename).parts:
+                dest.chmod(0o600)
+            if k % max(1, len(infos) // 20) == 0:
+                print(f"  {k / len(infos):.0%}", flush=True)
+    if old != new:  # the old Mac's folder in saved paths -> this one
+        print(f"  pointing saved paths from {old} to {new}")
+        for db_file in [ROOT / "data" / "shorts.db"] + list(ROOT.glob("workspaces/*/data/shorts.db")):
+            if db_file.exists():
+                with sqlite3.connect(db_file) as c:
+                    c.execute("update pages set video_path = replace(video_path, ?, ?) where video_path like ?", (old + "/", new + "/", old + "/%"))
+        for j in [f for pat in ("work/*/*", "workspaces/*/work/*/*", "media/*/*") for f in ROOT.glob(pat) if f.suffix in (".json", ".txt")]:
+            t = j.read_text()
+            if old + "/" in t:
+                j.write_text(t.replace(old + "/", new + "/"))
+    print("done. Next on this Mac:\n"
+          "  - restart the studio (./rw web) so it picks everything up\n"
+          "  - Settings → Schedule → Save on each channel that runs on a schedule, to turn its timer on here\n"
+          "  - models aren't in the export: ./setup.sh (add --clone for a cloned voice), ./rw imagemodel for drawn pictures, "
+          "and ollama pull llama3.1:8b")
+
+
 # ---------- publishing: YouTube, Facebook, Instagram, TikTok ----------
 GRAPH = "https://graph.facebook.com/v27.0/"
 META_FILE = WS_SECRETS / "meta.json"  # {token, page_id, page_name, ig_id, ig_user}: a Page token doesn't expire
@@ -5567,6 +5682,10 @@ def main():
     dl = sub.add_parser("download", help="save videos, audio or images from almost any site into media/ (references, clips)")
     dl.add_argument("urls", nargs="+"); dl.add_argument("--section", help="only part of it, e.g. 1:20-1:45")
     dl.add_argument("--kind", choices=MEDIA_KINDS, default="video", help="video (default), audio only, or an image")
+    ex = sub.add_parser("export", help="save every channel, setting, key, sign-in and video into one file in exports/")
+    ex.add_argument("--no-videos", action="store_true", help="settings, keys and sign-ins only")
+    im = sub.add_parser("import", help="load an export file into this studio (replaces files of the same name)")
+    im.add_argument("file")
     sf = sub.add_parser("shortsfrom", help="make vertical Shorts from a long quiz, guess or on-this-day video")
     sf.add_argument("--ep", type=int, required=True); sf.add_argument("--limit", type=int, help="make only the first N")
     cn = sub.add_parser("connect", help="sign in to YouTube or TikTok (opens the browser)")
@@ -5586,6 +5705,8 @@ def main():
         set_shape(args.long)
     for d in (ROOT / "data", DB.parent, WORK, OUT, SECRETS, WS_SECRETS, WS / "brand"):
         d.mkdir(exist_ok=True)
+    if args.cmd == "import":  # before this run opens the database it may replace
+        return import_all(args.file)
     con = db()
     if args.cmd == "web":
         import web
@@ -5668,6 +5789,8 @@ def main():
         image_model_setup()
     elif args.cmd == "copyto":
         copy_to(con, args.ep, args.to)
+    elif args.cmd == "export":
+        export_all(not args.no_videos)
     elif args.cmd == "shortsfrom":
         shorts_from(con, args.ep, args.limit)
     elif args.cmd == "copyfrom":

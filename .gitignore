@@ -25,3 +25,6 @@ brand/fonts/
 brand/music.mp3
 brand/voice_sample.wav
 .DS_Store
+
+# exports for moving to another Mac (they hold keys)
+exports/

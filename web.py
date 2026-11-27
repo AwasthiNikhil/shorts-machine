@@ -10,7 +10,7 @@ from pathlib import Path
 import rw
 
 ALLOWED = {"run", "add", "download", "connect", "discover", "upload", "unpublish", "rerender", "log", "score", "selftest", "preview", "voicetest",
-           "auto", "publishnext", "pingtest", "schedule", "clips", "clipadd", "pull", "imagemodel", "copyto", "shortsfrom"}
+           "auto", "publishnext", "pingtest", "schedule", "clips", "clipadd", "pull", "imagemodel", "copyto", "shortsfrom", "export", "import"}
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 BRAND_FILE = rw.BRAND_FILE
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -474,6 +474,12 @@ class H(BaseHTTPRequestHandler):
         path, _, query = self.path.partition("?")
         if re.fullmatch(r"/((episodes|ideabank|queue|media|log|connectors|settings)(/[\w-]*)?|(video|edit)/\d+)?", path):  # every studio page
             return self.send(200, (rw.ROOT / "web.html").read_bytes(), "text/html; charset=utf-8")
+        if path == "/api/backups":  # export files in exports/ and ~/Downloads, newest first, for "Move to another Mac"
+            found = []
+            for f in sorted([*rw.EXPORTS.glob("*.zip"), *(Path.home() / "Downloads").glob("shorts-machine-*.zip")], key=lambda f: -f.stat().st_mtime):
+                if (info := rw.export_info(f)):
+                    found.append(dict(path=str(f), name=f.name, size=f.stat().st_size, here=f.parent == rw.EXPORTS, **info))
+            return self.send(200, {"backups": found})
         if path == "/api/page":  # ?id=N: one video with everything the editor needs
             got = pages(int((re.search(r"id=(\d+)", query) or [0, 0])[1]))
             return self.send(200, got[0]) if got else self.send(404, {"error": "no such page"})
@@ -634,6 +640,11 @@ class H(BaseHTTPRequestHandler):
                     raise ValueError("give the theme a short name (letters, numbers, spaces)")
                 THEMES.mkdir(exist_ok=True)
                 (THEMES / f"{name}.json").write_text(json.dumps(clean_prompts(body.get("prompts") or {}), indent=2) + "\n")
+            elif self.path == "/api/reveal":  # body: {"path"} of an export file -> shown in Finder
+                f = Path(str(body.get("path", ""))).resolve()
+                if f.suffix != ".zip" or f.parent not in (rw.EXPORTS.resolve(), (Path.home() / "Downloads").resolve()) or not f.exists():
+                    raise ValueError("no such export")
+                subprocess.run(["open", "-R", str(f)])
             elif self.path == "/api/workspace":  # body: {"slug"} to open a channel, {"name"} to start a new one
                 switch_workspace(body)
             elif self.path == "/api/clear":  # wipe stored terminal output (only the screen while a job runs)

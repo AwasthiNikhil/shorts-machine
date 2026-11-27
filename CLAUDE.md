@@ -67,6 +67,11 @@ the long one has a `video_id` (`full_video_line()`).
 Unpublish (`unpublish()`, `--only youtube,facebook,instagram`, the "Delete from…" panel) deletes from each chosen platform
 (`delete_youtube()`, `delete_meta()`: Graph DELETE; Instagram needs `instagram_manage_contents`) and forgets that post;
 a video still on some platform stays uploaded (out of the Queue), one gone from all returns to the Queue or is deleted.
+Moving to another Mac (Settings → Move to another Mac): `./rw export [--no-videos]` (`export_all()`) zips `USER_DATA`
+(every channel's brand, data, work, out, brand/, secrets/, plus media/ and prompts/; never code, venvs or models) into
+`exports/` (git-ignored; DBs copied with sqlite's backup, shell-only keys added as saved keys, a manifest with the old
+root); `./rw import <zip>` (`import_all()`, run before `db()` opens) unpacks into those folders only and rewrites the old
+root in DB `video_path`s and work/media JSON/txt. `GET /api/backups` lists exports in exports/ and ~/Downloads.
 A video can be copied to another channel (`./rw copyto --ep N --to <slug>`, the "Copy to channel" button): `copy_to()`
 starts `copyfrom` as the target channel, where `copy_from()` copies the script and pictures (or clip list) into its
 own `work/`, gives it the next episode number and makes it with that channel's brand and voice.

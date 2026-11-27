@@ -451,9 +451,10 @@ body[data-vtype=clips] [data-for=explainer], body[data-vtype=explainer] [data-fo
           <a href="/settings/voice" data-group="voice" data-for="explainer">Voice &amp; music</a>
           <a href="/settings/prompts" data-group="prompts" data-for="explainer">Prompts</a>
           <a href="/settings/automation" data-group="automation">Schedule</a>
+          <a href="/settings/move" data-group="move">Move to another Mac</a>
         </nav>
         <form class="sform" id="sform" onsubmit="return false" autocomplete="off">
-          <div class="savebar"><div class="shead"><h2 class="ch" id="sTitle"></h2><span class="scope">Only for <span class="chanName"></span></span></div>
+          <div class="savebar"><div class="shead"><h2 class="ch" id="sTitle"></h2><span class="scope" id="sScopeOne">Only for <span class="chanName"></span></span><span class="scope" id="sScopeAll" hidden>All channels</span></div>
             <span class="hint" id="sState"></span><button class="btn primary" id="sSave" type="button">Save</button></div>
           <p class="hint ch-sub" id="sSub"></p>
           <fieldset class="scard" data-group="brand"><legend>Name and words</legend>
@@ -601,6 +602,17 @@ body[data-vtype=clips] [data-for=explainer], body[data-vtype=explainer] [data-fo
                 <small data-for="explainer">Edit the script, visuals, motion and sound first, then click Render.</small>
                 <small data-for="clips">Choose and order the clips yourself first, then click Render.</small></label>
             </div>
+          </fieldset>
+          <fieldset class="scard" data-group="move"><legend>Export</legend>
+            <p class="hint" style="margin:0 0 10px">One file with all your channels, settings, voices, logos, music, prompts and themes, ideabanks, AI and picture keys (also ones only in your shell), and the YouTube, Facebook, Instagram and TikTok sign-ins. It's saved in the project's <b>exports</b> folder. It holds your keys, so keep it private and delete it once it's moved.</p>
+            <div class="row" style="gap:8px;flex-wrap:wrap"><button class="btn primary" type="button" id="mvExport">Export everything, with videos</button>
+              <button class="btn" type="button" id="mvExportLite">Export without videos</button></div>
+            <p class="hint" style="margin:10px 0 0">Not in the file: the toolchain and models (several GB, downloaded again on the new Mac) and the schedules' timers.</p>
+          </fieldset>
+          <fieldset class="scard" data-group="move"><legend>Import</legend>
+            <p class="hint" style="margin:0 0 10px">On the new Mac: get the project (<code>git clone</code>, then <code>./setup.sh</code>), start the studio, put the export file in the project's <b>exports</b> folder or your <b>Downloads</b>, and import it here. Channels and files with the same name are replaced.</p>
+            <div id="mvList" style="display:grid;gap:8px"></div>
+            <p class="hint" style="margin:10px 0 0">After importing: restart the studio, open <b>Schedule</b> on each channel that runs on its own and click Save, and get the models: <code>./setup.sh --clone</code> for a cloned voice, <code>./rw imagemodel</code> for drawn pictures, <code>ollama pull llama3.1:8b</code>.</p>
           </fieldset>
           <fieldset class="scard" data-group="automation"><legend>When to make videos</legend>
             <label class="check"><input type="checkbox" id="schOn"> Make videos automatically on a schedule</label>
@@ -1602,6 +1614,9 @@ async function poll() {
     if (was && !running) {
       loadPages(); if (!$("#library").hidden) loadLibrary();  // e.g. a download just finished
       if (S && (!$("#settings").hidden || !$("#connectors").hidden)) reloadSettings();  // e.g. YouTube just connected
+      if (mvAfter === "export" && $("#mvList").offsetParent) loadBackups();
+      if (mvAfter === "import" && j.code === 0) { termLine("imported: restarting the studio", ""); switchChannel({slug: wsSlug}); }
+      mvAfter = "";
     }
   } catch (e) {
     $("#jobLabel").textContent = "server not reachable";
@@ -2423,6 +2438,8 @@ function route() {
     document.querySelectorAll("#sform [data-group]").forEach(f => f.hidden = f.dataset.group !== g);
     document.querySelectorAll(".snav [data-group]").forEach(a => { a.classList.toggle("on", a.dataset.group === g); a.toggleAttribute("aria-current", a.dataset.group === g); });
     [$("#sTitle").textContent, $("#sSub").textContent] = SETTINGS_PAGES[g];
+    $("#sScopeOne").hidden = $("#sSave").hidden = $("#sState").hidden = g === "move"; $("#sScopeAll").hidden = g !== "move";
+    if (g === "move") loadBackups();
     $("#settings .settings").classList.toggle("nopreview", g !== "brand");
   }
   if (r === "connectors") {
@@ -2496,7 +2513,30 @@ const SETTINGS_PAGES = {brand: ["Channel", "The name, look and words that go on 
   content: ["Videos", "What this channel makes, what it's about, and how a video gets made."],
   voice: ["Voice & music", "Who narrates, and what plays underneath."],
   prompts: ["Prompts", "The instructions sent to the AI model when it finds ideas and writes scripts."],
-  automation: ["Schedule", "Make and publish videos on their own, even when the studio is closed."]};
+  automation: ["Schedule", "Make and publish videos on their own, even when the studio is closed."],
+  move: ["Move to another Mac", "Everything this studio holds in one file, and back in on another Mac."]};
+const gb = n => n >= 1e9 ? (n / 1e9).toFixed(2) + " GB" : Math.max(1, Math.round(n / 1e6)) + " MB";
+async function loadBackups() {
+  const {backups} = await (await fetch("/api/backups")).json();
+  $("#mvList").innerHTML = backups.length ? backups.map((b, k) => `<div class="box" style="display:grid;gap:6px;white-space:normal">
+      <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;justify-content:space-between"><b>${esc(b.made)}</b>
+        <span class="hint" style="margin:0">${gb(b.size)} · ${b.videos ? "with videos" : "without videos"} · ${b.here ? "exports folder" : "Downloads"}</span></div>
+      <div class="hint" style="margin:0">${b.channels.length} channels: ${esc(b.channels.join(", "))}</div>
+      <div class="row" style="gap:8px" data-mv="${k}"><button class="btn sm" type="button" data-mvimport>Import…</button><button class="btn sm" type="button" data-mvreveal>Show in Finder</button></div></div>`).join("")
+    : `<div class="hint" style="margin:0">No export files in the exports folder or Downloads yet.</div>`;
+  $("#mvList").onclick = async e => {
+    const row = e.target.closest("[data-mv]"); if (!row) return;
+    const b = backups[+row.dataset.mv];
+    if (e.target.dataset.mvreveal !== undefined) post("/api/reveal", {path: b.path});
+    else if (e.target.dataset.mvimport !== undefined) row.innerHTML = `<span class="hint" style="margin:0;color:var(--bad)">Replaces this studio's channels, settings, keys and sign-ins of the same name with the ones in this file.</span>
+      <button class="btn sm danger" type="button" data-mvgo>Import</button><button class="btn sm" type="button" data-mvno>Cancel</button>`;
+    else if (e.target.dataset.mvno !== undefined) loadBackups();
+    else if (e.target.dataset.mvgo !== undefined && await exec("import " + quote(b.path))) mvAfter = "import";
+  };
+}
+let mvAfter = "";
+$("#mvExport").onclick = () => exec("export").then(ok => ok && (mvAfter = "export"));
+$("#mvExportLite").onclick = () => exec("export --no-videos").then(ok => ok && (mvAfter = "export"));
 let PROMPTS = [], THEMES = {};
 const fillPrompts = vals => PROMPTS.forEach(p => $(`[data-prompt="${p.key}"]`).value = vals[p.key] || p.default);
 const renderThemes = pick => $("#themeSel").innerHTML = `<option value="">Default prompts</option>` + Object.keys(THEMES).map(n => `<option${n === pick ? " selected" : ""}>${esc(n)}</option>`).join("");
