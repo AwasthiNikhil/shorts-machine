@@ -5661,8 +5661,8 @@ def http_json(req, timeout=60):
     except urllib.error.HTTPError as e:
         try:
             d = json.load(e)
-            err = d.get("error")
-            msg = (err.get("message") if isinstance(err, dict) else d.get("error_description") or err) or f"HTTP {e.code}"
+            err = d.get("error") or d.get("debug_info")  # Meta's upload host answers with debug_info
+            msg = (f"{err.get('type', '')}: {err.get('message')}".lstrip(": ") if isinstance(err, dict) else d.get("error_description") or err) or f"HTTP {e.code}"
         except ValueError:
             msg = f"HTTP {e.code}"
         raise RuntimeError(str(msg)[:200]) from None
@@ -5675,10 +5675,18 @@ def graph(path, token, data=None):
     return http_json(urllib.request.Request(GRAPH + path, urllib.parse.urlencode({**data, "access_token": token}).encode()))
 
 
-def rupload(url, token, path):
-    """Meta's upload host: the whole file in one request."""
+def rupload(url, token, path, tries=3):
+    """Meta's upload host: the whole file in one request. It sometimes refuses a good file once ("ProcessingFailedError")
+    and takes it on the next try, so try again a few times."""
     raw = Path(path).read_bytes()
-    return http_json(urllib.request.Request(url, raw, {"Authorization": f"OAuth {token}", "offset": "0", "file_size": str(len(raw))}), 600)
+    for k in range(tries):
+        try:
+            return http_json(urllib.request.Request(url, raw, {"Authorization": f"OAuth {token}", "offset": "0", "file_size": str(len(raw))}), 600)
+        except RuntimeError as e:
+            if k == tries - 1:
+                raise
+            print(f"  upload refused ({e}); trying again", flush=True)
+            time.sleep(5 * (k + 1))
 
 
 def pick_page(pages):
