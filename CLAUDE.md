@@ -133,10 +133,12 @@ with a rank badge, and the pieces are joined with their own sound. With `clip_st
 **Moments** (brand `clip_mode: "moments"`; Gaming Clips, `workspaces/gaming-clips`): `stream_shorts()` (`run`/`auto` on such
 a channel, `./rw streamshorts [links] --count N`) makes one Short per best moment of a stream. `stream_moments()` scores
 MOMENT_BIN steps with `moment_signals()`: YouTube's replay heatmap, timestamps in the top 600 comments (weighted by likes,
-spread ±15 s) and loudness (the whole stream's audio at worst quality into `.cache/streams`, deleted after); weights
+spread ±15 s) and loudness jumps over the ~2 minutes around (the whole stream's audio at worst quality into
+`.cache/streams`, deleted after; Twitch VODs have only this signal); weights
 `MOMENT_WEIGHTS` over the signals a video has; windows of MOMENT_LEN, skipping intro/outro, MOMENT_GAP apart. Signals
 are cached a week in `data/moments/<id>.json`; made moments in `data/moments_used.json` (a stream gives up to 8).
-`./rw moments <url>` only prints the scores. Each moment: `download()` of that part, `clip_subtitles()` (multilingual
+Moments last the channel's `max_seconds` − 2 (Facebook: ≤90 s); a video that short already (a Twitch or YouTube clip) is
+used whole, no scoring. `./rw moments <url>` only prints the scores. Each moment: `download()` of that part, `clip_subtitles()` (multilingual
 faster-whisper "small", samples not the file, low-confidence/no-speech words dropped; brand `subtitle_lang` "" guess /
 en / hi / translate / off) as editor `texts` with `auto`, a title from `CLIP_TITLE_PROMPT`, then `render_clips()`.
 `text_plate()` uses `script_font()` (Noto Sans Devanagari/Bengali/Arabic/Tamil/Telugu/Thai, fetched by `install_font()`)

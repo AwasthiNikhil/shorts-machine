@@ -3306,8 +3306,8 @@ def moment_signals(info, loudness=True):
     sound fetched at low quality just for this, then deleted). -> ({signal: [0-1 per step]}, comments by step)"""
     import math, subprocess, imageio_ffmpeg, numpy as np
     cache = DB.parent / "moments" / f"{re.sub(r'[^\w-]', '_', str(info.get('id') or 'x'))}.json"  # a week, so later runs don't listen again
-    if cache.exists() and time.time() - cache.stat().st_mtime < 7 * 86400:
-        c = json.loads(cache.read_text())
+    c = json.loads(cache.read_text()) if cache.exists() and time.time() - cache.stat().st_mtime < 7 * 86400 else {}
+    if c.get("v") == 2:
         return {k: np.array(v) for k, v in c["sig"].items()}, {int(k): v for k, v in c["said"].items()}
     dur, B = int(info.get("duration") or 0), MOMENT_BIN
     n = dur // B + 1
@@ -3339,8 +3339,10 @@ def moment_signals(info, loudness=True):
             per = 400 * B
             rms = np.sqrt(np.array([np.mean(x[i:i + per] ** 2) for i in range(0, len(x) - per + 1, per)]) + 1)
             db = 20 * np.log10(rms)
-            lo, hi = np.median(db), np.percentile(db, 99)
-            sig["loudness"][:len(db)] = np.clip((db - lo) / max(1e-6, hi - lo), 0, 1)[:n]
+            k = 25  # ~2 minutes: a moment is loud compared with what's around it (a scream), not loud all along (music)
+            around = np.median(np.lib.stride_tricks.sliding_window_view(np.pad(db, (k // 2, k // 2), mode="edge"), k), axis=1)
+            jump = np.clip(db - around, 0, None)
+            sig["loudness"][:len(db)] = np.clip(jump / max(1e-6, np.percentile(jump, 99)), 0, 1)[:n]
         except Exception as e:
             print(f"  couldn't listen to it ({str(e)[:100]}); going by replays and comments")
         finally:
@@ -3348,7 +3350,7 @@ def moment_signals(info, loudness=True):
                 g.unlink(missing_ok=True)
     sig = {k: v / v.max() if v.max() > 0 else v for k, v in sig.items()}
     cache.parent.mkdir(parents=True, exist_ok=True)
-    cache.write_text(json.dumps({"sig": {k: [round(float(x), 4) for x in v] for k, v in sig.items()}, "said": said}))
+    cache.write_text(json.dumps({"v": 2, "sig": {k: [round(float(x), 4) for x in v] for k, v in sig.items()}, "said": said}))
     return sig, said
 
 
@@ -3428,12 +3430,15 @@ def clip_subtitles(path, start=0.0, end=None, lang=None):
 _whisper_any = None
 
 
-def stream_shorts(con, text="", count=3, length=MOMENT_LEN[1]):
+def stream_shorts(con, text="", count=3, length=None):
     """Shorts from the best moments of streams: the links in `text`, else the newest stream of the channel's
     clip_sources that still has unused moments. Each moment (stream_moments) is cut, subtitled (clip_subtitles),
     titled from what is said and what viewers wrote, and rendered as its own video in the Queue. Moments already made
-    are remembered per video in data/moments_used.json. -> [pageids]"""
+    are remembered per video in data/moments_used.json. A short video (a Twitch or YouTube clip: viewers already chose
+    the moment) becomes a Short whole. Moments last the channel's Short length, less 2 s (Facebook takes Reels up to
+    90 s). -> [pageids]"""
     import yt_dlp
+    length = length or max(MOMENT_LEN[0], min(int(BRAND.get("max_seconds") or 60), 180) - 2)
     used_file = DB.parent / "moments_used.json"
     used = json.loads(used_file.read_text()) if used_file.exists() else {}
     links = re.findall(r"https?://\S+", text)
@@ -3445,20 +3450,35 @@ def stream_shorts(con, text="", count=3, length=MOMENT_LEN[1]):
                     links += [e.get("url") for e in (y.extract_info(src, download=False).get("entries") or []) if e.get("url")]
                 except Exception as e:
                     print(f"  couldn't read {src[:70]} ({str(e)[:80]})")
-        links = [u for u in links if len(used.get(u, [])) < 8]  # a stream gives up to 8 Shorts
+        links = [u for u in links if len(used.get(u, [])) < 8 and not ("/clip/" in u and u in used)]  # a stream gives up to 8 Shorts, a clip one
         if not links:
             raise SystemExit("no streams to take moments from: paste a stream link, or add channels' streams pages in Settings → Videos")
     made = []
     for url in links:
         if len(made) >= count:
             break
-        print(f"finding the best moments in {url[:80]}", flush=True)
-        moments, info = stream_moments(url, count - len(made), length, skip=used.get(url, []))
+        quiet = type("Q", (), {"debug": print_nothing, "warning": print_nothing, "error": print_nothing})()
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True, "cachedir": False, "logger": quiet}) as y:
+            try:
+                head = y.extract_info(url, download=False)
+            except Exception as e:
+                print(f"  couldn't read {url[:80]} ({str(e)[:100]})")
+                continue
+        dur = int(head.get("duration") or 0)
+        if 0 < dur <= length + 2:  # a clip: someone already picked this moment
+            if url in used:
+                continue
+            print(f"a clip of {dur}s: using it whole ({head.get('title', '')[:60]})", flush=True)
+            moments, info = [dict(start=0, end=dur, score=None, signals={}, comments=[])], head
+        else:
+            print(f"finding the best {length}s moments in {url[:80]}", flush=True)
+            moments, info = stream_moments(url, count - len(made), length, skip=used.get(url, []))
         who = info.get("uploader") or info.get("channel") or ""
         for mo in moments:
-            print(f"  {mo['start'] // 3600}:{mo['start'] % 3600 // 60:02d}:{mo['start'] % 60:02d}  score {mo['score']}  "
-                  + ", ".join(f"{k} {v}" for k, v in mo["signals"].items()), flush=True)
-            path = download(url, f"{mo['start']}-{mo['end']}", by="clips")
+            if mo["score"] is not None:
+                print(f"  {mo['start'] // 3600}:{mo['start'] % 3600 // 60:02d}:{mo['start'] % 60:02d}  score {mo['score']}  "
+                      + ", ".join(f"{k} {v}" for k, v in mo["signals"].items()), flush=True)
+            path = download(url, f"{mo['start']}-{mo['end']}" if mo["score"] is not None else None, by="clips")
             subs, lang = ([], "") if BRAND.get("subtitle_lang") == "off" else clip_subtitles(path)
             said = " ".join(t["text"] for t in subs)[:600]
             try:
