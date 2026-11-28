@@ -5661,6 +5661,20 @@ def rupload(url, token, path):
     return http_json(urllib.request.Request(url, raw, {"Authorization": f"OAuth {token}", "offset": "0", "file_size": str(len(raw))}), 600)
 
 
+def pick_page(pages):
+    """Of the Pages a key manages, the one for this channel: the only one, else the one whose name matches the channel's
+    (letters and digits compared, either containing the other), else none: say which there are."""
+    if len(pages) == 1:
+        return pages[0]
+    norm = lambda x: re.sub(r"[^a-z0-9]", "", x.lower())
+    me = norm(BRAND["channel"])
+    hits = [p for p in pages if me and (me in norm(p.get("name", "")) or norm(p.get("name", "")) in me)]
+    if len(hits) == 1:
+        return hits[0]
+    raise ValueError(f"this key manages {len(pages)} Pages ({', '.join(p.get('name', '?') for p in pages)}); none is named like this "
+                     f"channel, \"{BRAND['channel']}\". Rename the channel in Settings → Channel to match its Page, then connect again")
+
+
 def save_meta(token):
     """Accept a Page token or a (long-lived) user token; find the Page and the Instagram account linked to it."""
     token = token.strip()
@@ -5672,7 +5686,7 @@ def save_meta(token):
     except RuntimeError:
         pass  # a Page token has no /me/accounts
     if pages:  # user token: its Page tokens don't expire when the user token is long-lived
-        pg = next((x for x in pages if x.get("instagram_business_account")), pages[0])  # ponytail: first Page; add a picker if people run several
+        pg = pick_page(pages)
         token = pg["access_token"]
     else:
         try:
@@ -5985,6 +5999,9 @@ def selftest():
     global BRIEF, FIXED_TITLE
     assert moved_path("C:\\Users\\me\\sm\\work\\12\\a.png", "C:\\Users\\me\\sm", "/home/x/sm") == "/home/x/sm/work/12/a.png"
     assert moved_path("/Users/a/sm/out/1.mp4", "/Users/a/sm", "C:/sm") == "C:/sm/out/1.mp4" and moved_path("/elsewhere/x", "/Users/a/sm", "/y") == "/elsewhere/x"
+    saved_name, BRAND["channel"] = BRAND["channel"], "Gaming Clips"
+    assert pick_page([{"name": "3 Seconds Quiz"}, {"name": "Gaming Clips HQ"}])["name"] == "Gaming Clips HQ"
+    BRAND["channel"] = saved_name
     assert briefed("P") == "P"
     q, rest = own_quiz("Space\nQ: Biggest planet?\nA) Mars\nB) Jupiter *\nC) Venus\n2. Closest star?\n- Sun\n- Sirius\n- Vega\nAnswer: A")
     assert rest == "Space" and [x["answer"] for x in q] == ["Jupiter", "Sun"] and q[1]["options"] == ["Sun", "Sirius", "Vega"], q
