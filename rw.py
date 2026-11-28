@@ -2243,8 +2243,8 @@ def image_starts(cues, words, duration, min_gap=1.5):
 
 def font(kind, size, weight=None):
     from PIL import ImageFont
-    f = ImageFont.truetype(str(ROOT / BRAND["fonts"][kind]), size)
-    weight = weight or (BRAND["fonts"].get("display_weight", "Bold") if kind == "display" else None)
+    f = ImageFont.truetype(str(kind if str(kind).endswith(".ttf") else ROOT / BRAND["fonts"][kind]), size)  # a .ttf path: that font
+    weight = weight or (BRAND["fonts"].get("display_weight", "Bold") if kind == "display" else "Bold" if str(kind).endswith(".ttf") else None)
     try:
         f.set_variation_by_name(weight)  # variable fonts only; static fonts keep their single weight
     except Exception:
@@ -3286,6 +3286,205 @@ def make_clips(con, text, count=5, draft=None):
     return pid
 
 
+# ---------- stream moments: the best parts of a long stream or video, each made into its own Short ----------
+MOMENT_LEN = (20, 45)  # seconds of a moment: shortest and longest
+MOMENT_BIN = 5  # seconds per step when scoring a stream
+MOMENT_GAP = 180  # seconds between two moments of one video, so one big scene doesn't fill every Short
+MOMENT_WEIGHTS = {"replays": 0.45, "comments": 0.35, "loudness": 0.20}  # shared out among the signals a video has
+TIMESTAMP = re.compile(r"(?<![\d:])(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?![\d:])")
+CLIP_TITLE_PROMPT = """Write the title for a YouTube Short: one moment cut from "{stream}" by {who}.
+What is said in the clip: "{said}"
+What viewers wrote about this moment: {comments}
+At most 60 characters, says what happens and makes people want to watch, in the language of the stream's title; no
+hashtags, no quotes around it, nothing the clip and comments don't show.
+Reply as JSON: {{"title": "..."}}"""
+
+
+def moment_signals(info, loudness=True):
+    """Per step of MOMENT_BIN seconds through a video: how much it was replayed (YouTube's heatmap), how many comments
+    point at that time ("2:41:07 💀", weighted by likes) and how loud it is compared with the rest of the video (its
+    sound fetched at low quality just for this, then deleted). -> ({signal: [0-1 per step]}, comments by step)"""
+    import math, subprocess, imageio_ffmpeg, numpy as np
+    cache = DB.parent / "moments" / f"{re.sub(r'[^\w-]', '_', str(info.get('id') or 'x'))}.json"  # a week, so later runs don't listen again
+    if cache.exists() and time.time() - cache.stat().st_mtime < 7 * 86400:
+        c = json.loads(cache.read_text())
+        return {k: np.array(v) for k, v in c["sig"].items()}, {int(k): v for k, v in c["said"].items()}
+    dur, B = int(info.get("duration") or 0), MOMENT_BIN
+    n = dur // B + 1
+    sig = {k: np.zeros(n) for k in MOMENT_WEIGHTS}
+    for h in info.get("heatmap") or []:
+        sig["replays"][int(h["start_time"]) // B:int(h["end_time"]) // B + 1] = h["value"]
+    said = {}
+    for c in info.get("comments") or []:
+        text = str(c.get("text") or "")
+        for m in TIMESTAMP.finditer(text):
+            t = int(m[1] or 0) * 3600 + int(m[2]) * 60 + int(m[3])
+            if 0 < t < dur:
+                sig["comments"][t // B] += 1 + math.log1p(c.get("like_count") or 0)
+                said.setdefault(t // B, []).append(TIMESTAMP.sub("", text).strip()[:140])
+    sig["comments"] = np.convolve(sig["comments"], np.ones(7), "same")  # people round their timestamps; spread ±15 s
+    if loudness and info.get("webpage_url"):
+        import yt_dlp
+        f = ROOT / ".cache" / "streams" / f"{info.get('id', 'x')}.audio"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            print("  listening to the whole stream for its loud moments (its sound, at low quality)…", flush=True)
+            with yt_dlp.YoutubeDL({"format": "worstaudio/worst", "outtmpl": str(f), "quiet": True, "no_warnings": True,
+                                   "logger": type("Q", (), {"debug": print_nothing, "warning": print_nothing, "error": print_nothing})(),
+                                   "noplaylist": True, "cachedir": False}) as y:
+                y.download([info["webpage_url"]])
+            raw = subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-v", "error", "-i", str(f), "-ac", "1", "-ar", "400",
+                                  "-f", "s16le", "-"], capture_output=True).stdout
+            x = np.frombuffer(raw, dtype=np.int16).astype(np.float32)
+            per = 400 * B
+            rms = np.sqrt(np.array([np.mean(x[i:i + per] ** 2) for i in range(0, len(x) - per + 1, per)]) + 1)
+            db = 20 * np.log10(rms)
+            lo, hi = np.median(db), np.percentile(db, 99)
+            sig["loudness"][:len(db)] = np.clip((db - lo) / max(1e-6, hi - lo), 0, 1)[:n]
+        except Exception as e:
+            print(f"  couldn't listen to it ({str(e)[:100]}); going by replays and comments")
+        finally:
+            for g in f.parent.glob(f.name + "*"):
+                g.unlink(missing_ok=True)
+    sig = {k: v / v.max() if v.max() > 0 else v for k, v in sig.items()}
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    cache.write_text(json.dumps({"sig": {k: [round(float(x), 4) for x in v] for k, v in sig.items()}, "said": said}))
+    return sig, said
+
+
+def stream_moments(url, count=3, length=MOMENT_LEN[1], skip=(), loudness=True, info=None):
+    """The `count` best moments of a long video (a stream): windows of `length` seconds scored on replays, comments
+    and loudness (moment_signals), the first 5 minutes and last 2 left out (intros, raids, goodbyes), at least
+    MOMENT_GAP apart and from the starts in `skip` (moments already made). -> [{start, end, score, signals, comments}], best first"""
+    import numpy as np, yt_dlp
+    if info is None:
+        print(f"  reading {url[:80]} and its top comments…", flush=True)
+        with yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "noplaylist": True, "cachedir": False, "getcomments": True,
+                               "extractor_args": {"youtube": {"max_comments": ["600"], "comment_sort": ["top"]}},
+                               "logger": type("Q", (), {"debug": print_nothing, "warning": print_nothing, "error": print_nothing})()}) as y:
+            info = y.extract_info(url, download=False)
+    sig, said = moment_signals(info, loudness)
+    have = {k: w for k, w in MOMENT_WEIGHTS.items() if sig[k].max() > 0}
+    if not have:
+        raise RuntimeError("no replays, comments or sound to go by in this video")
+    total = sum(have.values())
+    B, w = MOMENT_BIN, max(1, length // MOMENT_BIN)
+    score = sum(sig[k] * (wt / total) for k, wt in have.items())
+    win = np.convolve(score, np.ones(w) / w, "valid")  # a window's score: its average step
+    first, last = 300 // B, len(win) - 120 // B
+    if last - first < w:
+        first, last = 0, len(win)
+    order = sorted(range(first, max(first + 1, last)), key=lambda i: -win[i])
+    picks = []
+    for i in order:
+        if len(picks) == count:
+            break
+        if all(abs(i - j) * B >= MOMENT_GAP for j in picks) and all(abs(i * B - s) >= MOMENT_GAP for s in skip):
+            picks.append(i)
+    out = []
+    for i in picks:
+        steps = range(i, i + w)
+        out.append(dict(start=i * B, end=i * B + length, score=round(float(win[i]), 3),
+                        signals={k: round(float(sig[k][i:i + w].mean()), 2) for k in MOMENT_WEIGHTS},
+                        comments=[c for j in range(i - 6, i + w + 6) for c in said.get(j, []) if c][:5]))
+    return out, info
+
+
+def clip_subtitles(path, start=0.0, end=None, lang=None):
+    """Word-timed subtitles of what is said in a clip, as editor texts: a few words at a time, big, low on the screen.
+    Any language (Whisper's multilingual model, kept in .cache/whisper); Hindi and other scripts get a font that has
+    their letters. -> [{text, at, end, x, y, size, auto}]"""
+    global _whisper_any
+    import subprocess, tempfile, imageio_ffmpeg
+    from faster_whisper import WhisperModel
+    if _whisper_any is None:
+        _whisper_any = WhisperModel("small", device="cpu", compute_type="int8", download_root=str(ROOT / ".cache" / "whisper"))
+    with tempfile.TemporaryDirectory(dir=DB.parent) as tmp:
+        wav = f"{tmp}/a.wav"
+        subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-v", "error", "-ss", str(start), *(["-to", str(end)] if end else []),
+                        "-i", str(path), "-ac", "1", "-ar", "16000", wav], check=True)
+        import soundfile as sf
+        audio, _ = sf.read(wav, dtype="float32")  # samples, not the file: faster-whisper's own reader (PyAV) is unreliable here
+        lang = lang or BRAND.get("subtitle_lang") or None  # "" = Whisper guesses (it calls Hinglish English); "hi" forces Hindi
+        segments, lang = _whisper_any.transcribe(audio, language=None if lang == "translate" else lang, word_timestamps=True,
+                                                 vad_filter=True, task="translate" if lang == "translate" else "transcribe")  # any speech -> English
+        words = [(w.word.strip(), float(w.start), float(w.end)) for seg in segments
+                 if seg.no_speech_prob < 0.6 and seg.avg_logprob > -1.0  # game sound and music heard as words
+                 for w in seg.words if w.word.strip() and w.probability >= 0.45]
+    words = [w for k, w in enumerate(words) if k < 2 or w[0].lower() != words[k - 1][0].lower() or w[0].lower() != words[k - 2][0].lower()]  # "hey hey hey hey"
+    out, cur = [], []
+    for k, w in enumerate(words):
+        cur.append(w)
+        nxt = words[k + 1] if k + 1 < len(words) else None
+        if len(cur) == 3 or sum(len(x[0]) for x in cur) > 16 or not nxt or nxt[1] - w[2] > 0.6 or re.search(r"[.!?,]$", w[0]):
+            out.append(dict(text=" ".join(x[0] for x in cur), at=round(cur[0][1], 2), end=round(w[2] + 0.6, 2),  # gone soon after the words
+                            x=0.5, y=0.7, size=96, auto=True))
+            cur = []
+    for a, b in zip(out, out[1:]):  # no gaps flickering between phrases, no overlaps
+        a["end"] = min(a["end"], b["at"])
+    return out, getattr(lang, "language", "")
+
+
+_whisper_any = None
+
+
+def stream_shorts(con, text="", count=3, length=MOMENT_LEN[1]):
+    """Shorts from the best moments of streams: the links in `text`, else the newest stream of the channel's
+    clip_sources that still has unused moments. Each moment (stream_moments) is cut, subtitled (clip_subtitles),
+    titled from what is said and what viewers wrote, and rendered as its own video in the Queue. Moments already made
+    are remembered per video in data/moments_used.json. -> [pageids]"""
+    import yt_dlp
+    used_file = DB.parent / "moments_used.json"
+    used = json.loads(used_file.read_text()) if used_file.exists() else {}
+    links = re.findall(r"https?://\S+", text)
+    if not links:
+        quiet = type("Q", (), {"debug": print_nothing, "warning": print_nothing, "error": print_nothing})()
+        with yt_dlp.YoutubeDL({"extract_flat": True, "quiet": True, "no_warnings": True, "playlistend": 5, "logger": quiet, "cachedir": False}) as y:
+            for src in BRAND.get("clip_sources") or []:
+                try:
+                    links += [e.get("url") for e in (y.extract_info(src, download=False).get("entries") or []) if e.get("url")]
+                except Exception as e:
+                    print(f"  couldn't read {src[:70]} ({str(e)[:80]})")
+        links = [u for u in links if len(used.get(u, [])) < 8]  # a stream gives up to 8 Shorts
+        if not links:
+            raise SystemExit("no streams to take moments from: paste a stream link, or add channels' streams pages in Settings → Videos")
+    made = []
+    for url in links:
+        if len(made) >= count:
+            break
+        print(f"finding the best moments in {url[:80]}", flush=True)
+        moments, info = stream_moments(url, count - len(made), length, skip=used.get(url, []))
+        who = info.get("uploader") or info.get("channel") or ""
+        for mo in moments:
+            print(f"  {mo['start'] // 3600}:{mo['start'] % 3600 // 60:02d}:{mo['start'] % 60:02d}  score {mo['score']}  "
+                  + ", ".join(f"{k} {v}" for k, v in mo["signals"].items()), flush=True)
+            path = download(url, f"{mo['start']}-{mo['end']}", by="clips")
+            subs, lang = ([], "") if BRAND.get("subtitle_lang") == "off" else clip_subtitles(path)
+            said = " ".join(t["text"] for t in subs)[:600]
+            try:
+                title = str(llm(CLIP_TITLE_PROMPT.format(stream=info.get("title", ""), who=who, said=said or "(no speech)",
+                                                         comments="; ".join(mo["comments"]) or "none"), 0.6).get("title") or "")
+            except Exception:
+                title = ""
+            title = (title.strip().strip('"') or f"{who}: {info.get('title', '')}")[:90]
+            side = json.loads(path.with_suffix(".json").read_text())
+            clip = side | {"path": str(path), "found": url, "seconds": mo["end"] - mo["start"], "start": 0, "end": mo["end"] - mo["start"],
+                           "use": True, "views": info.get("view_count") or 0, "picked": True,
+                           "url": f"{info.get('webpage_url', url)}{'&' if '?' in info.get('webpage_url', url) else '?'}t={mo['start']}s"}
+            pid = clip_new(con, title)
+            meta = WORK / str(pid) / "meta.json"
+            m = json.loads(meta.read_text()) | dict(clips=[clip], texts=subs, badges=False, moment=mo | {"stream": url, "lang": lang},
+                                                     tags=[w for w in re.findall(r"[a-z0-9]+", f"{who} gaming".lower()) if len(w) > 2][:5])
+            meta.write_text(json.dumps(m, indent=2))
+            upsert(con, pid, ref=url, reason=f"moment at {mo['start']}s of {info.get('title', '')[:60]}")
+            print(f"  [{m['ep']:03d}] {title}  ({len(subs)} subtitle lines, {lang or '?'})", flush=True)
+            render_clips(con, m)
+            made.append(pid)
+            used.setdefault(url, []).append(mo["start"])
+            used_file.write_text(json.dumps(used))
+    return made
+
+
 CLIP_WHOLE = 600  # the longest video fetched whole for the editor; of anything longer, name a part
 
 
@@ -3336,12 +3535,26 @@ TEXT_SIZES = {"S": 56, "M": 84, "L": 124}
 TEXT_POS = {"top": 420, "middle": 960, "bottom": 1380}  # the middle of the plate, pixels down the frame
 
 
+SCRIPT_FONTS = {"\u0900-\u097F": "Noto Sans Devanagari", "\u0980-\u09FF": "Noto Sans Bengali", "\u0600-\u06FF": "Noto Sans Arabic",
+                "\u0B80-\u0BFF": "Noto Sans Tamil", "\u0C00-\u0C7F": "Noto Sans Telugu", "\u0E00-\u0E7F": "Noto Sans Thai"}
+
+
+def script_font(text):
+    """A font with the letters of `text` when the brand's fonts lack them (Hindi, Bengali, Arabic, Tamil, Telugu,
+    Thai), downloaded once from Google Fonts into brand/fonts; None for Latin text."""
+    for chars, family in SCRIPT_FONTS.items():
+        if re.search(f"[{chars}]", text):
+            path = ROOT / "brand" / "fonts" / f"{family.replace(' ', '')}.ttf"
+            return str(path if path.exists() else ROOT / install_font(family))
+    return None
+
+
 def text_plate(d, text, pos="bottom", size="M", x=None, y=None):
     """Draw a line or two of text on a dark plate, so it reads over anything. Placed by its centre: x, y as fractions of
     the frame (dragged in the editor), else a preset `pos`; `size` is the letter height in pixels, or S/M/L.
     The plate is kept inside the frame."""
     px = int(size) if isinstance(size, (int, float)) else TEXT_SIZES.get(size, 84)
-    f, ls = fit_lines(text, "display", px, W - 200, 4)
+    f, ls = fit_lines(text, script_font(text) or "display", px, W - 200, 4)
     hgt = int(len(ls) * f.size * 1.2) + 50
     wid = min(W - 120, int(max(f.getlength(l) for l in ls)) + 90)
     cx, cy = W * (0.5 if x is None else float(x)), (TEXT_POS.get(pos, 1380) * H / 1920 if y is None else H * float(y))
@@ -4992,6 +5205,8 @@ AUTO_TRIES = 3  # ideas a scheduled run tries before it gives up
 
 def auto_make(con, sch):
     """Make one video the way a scheduled run does: the next idea (or a found one), made straight away. -> pageid"""
+    if clips_channel() and BRAND.get("clip_mode") == "moments":
+        return stream_shorts(con, sch["fallback_arg"], 1)[0]  # the best unused moment of the newest stream
     if clips_channel():
         return make_clips(con, sch["fallback_arg"] or random_topic(), draft=False)  # nobody is there to pick clips
     if BRAND.get("video_type") in FORMATS:
@@ -5876,6 +6091,10 @@ def main():
     ex.add_argument("--no-videos", action="store_true", help="settings, keys and sign-ins only")
     im = sub.add_parser("import", help="load an export file into this studio (replaces files of the same name)")
     im.add_argument("file")
+    mo = sub.add_parser("moments", help="score a stream's moments (replays, timestamped comments, loudness) without making anything")
+    mo.add_argument("url"); mo.add_argument("--count", type=int, default=5); mo.add_argument("--length", type=int, default=MOMENT_LEN[1])
+    ss = sub.add_parser("streamshorts", help="make Shorts from the best moments of streams (links, else the channel's clip sources)")
+    ss.add_argument("items", nargs="*"); ss.add_argument("--count", type=int, default=3)
     sf = sub.add_parser("shortsfrom", help="make vertical Shorts from a long quiz, guess or on-this-day video")
     sf.add_argument("--ep", type=int, required=True); sf.add_argument("--limit", type=int, help="make only the first N")
     cn = sub.add_parser("connect", help="sign in to YouTube or TikTok (opens the browser)")
@@ -5989,6 +6208,16 @@ def main():
         pull_model(args.model)
     elif args.cmd == "clipadd":
         clip_add(con, args.ep, args.urls, args.part)
+    elif args.cmd == "moments":
+        moments, info = stream_moments(args.url, args.count, args.length)
+        print(f"best moments in \"{info.get('title', '')[:80]}\":")
+        for mo in moments:
+            print(f"  {mo['start'] // 3600}:{mo['start'] % 3600 // 60:02d}:{mo['start'] % 60:02d}  score {mo['score']}  "
+                  + ", ".join(f"{k} {v}" for k, v in mo["signals"].items()) + (f"  | {mo['comments'][0][:80]}" if mo["comments"] else ""))
+    elif args.cmd == "streamshorts" or (args.cmd == "run" and clips_channel() and BRAND.get("clip_mode") == "moments"):
+        stream_shorts(con, (" ".join(args.items) if args.cmd == "streamshorts" else args.input) or "", getattr(args, "count", 3))
+        if getattr(args, "upload", False):
+            upload_pending(con, args.publish_at)
     elif args.cmd == "clips" or (args.cmd == "run" and clips_channel()):
         make_clips(con, " ".join(args.items) if args.cmd == "clips" else args.input or random_topic(), getattr(args, "count", 5 if W < H else 20))
         if getattr(args, "upload", False):

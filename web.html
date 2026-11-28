@@ -568,6 +568,14 @@ body[data-vtype=clips] [data-for=explainer], body[data-vtype=explainer] [data-fo
             <label data-for="explainer" style="max-width:320px">Minimum interest score <small>ideas scoring lower are not made</small> <output id="scoreOut"></output><input type="range" name="min_score" min="1" max="10" step="1"></label>
           </fieldset>
           <fieldset class="scard" data-group="content" data-for="clips"><legend>Clips</legend>
+            <label style="max-width:520px">What to make <select name="clip_mode">
+              <option value="">A countdown of several clips</option>
+              <option value="moments">One Short per best moment of a stream or long video</option></select>
+              <span class="hint" style="margin:0">Moments are found by how often each part was replayed, the timestamps viewers comment ("2:41:07 💀"), and how loud the stream gets. Each one becomes its own Short with subtitles, and one stream gives several. Paste a stream link in the Make box, or leave it empty to use the newest stream of the accounts below.</span></label>
+            <label style="max-width:520px">Subtitles <select name="subtitle_lang">
+              <option value="">In the language spoken (guessed)</option><option value="en">English</option><option value="hi">Hindi</option>
+              <option value="translate">Translated into English</option><option value="off">None</option></select>
+              <span class="hint" style="margin:0">For moments: what's said, a few words at a time, editable in the editor. Mixed Hindi and English is often guessed as English: choose Hindi, or Translated.</span></label>
             <label style="max-width:520px">Where to look <select name="clip_find">
               <option value="shorts">YouTube Shorts under the words as a hashtag: short clips, used whole</option>
               <option value="videos">YouTube videos of any length: a 15-second part of each long one (gameplay, streams)</option></select></label>
@@ -896,7 +904,7 @@ body[data-vtype=clips] [data-for=explainer], body[data-vtype=explainer] [data-fo
           <button class="btn" id="saveIdea" data-for="explainer" title="Save it to the ideabank for later">Save idea</button>
         </div>
         <div class="hint" data-for="explainer">Questions and topics are researched, a paragraph becomes the script, and a link is made into a video. Paste several links, one per line, to save each as an idea. A feed, site or category link fills the ideabank instead. Leave it empty to make the next idea.<br>To steer it, add lines <b>Title:</b> (used exactly) and <b>Context:</b> (angle, tone, audience, points to cover). A title alone is also the topic; put the subject on its own line or after <b>Topic:</b> if it differs. Saved ideas keep them.</div>
-        <div class="hint" data-for="clips">Words are looked up as a YouTube Shorts hashtag. Links can be single videos (always used) or accounts and playlists, from TikTok, Instagram, Facebook, YouTube or Reddit. Leave it empty to use one of this channel's topics.</div>
+        <div class="hint" data-for="clips">Words are looked up as a YouTube Shorts hashtag. Links can be single videos (always used) or accounts and playlists, from TikTok, Instagram, Facebook, YouTube or Reddit. Leave it empty to use one of this channel's topics. On a channel set to make <b>moments</b> (Settings → Videos): paste a stream or long video link and its best moments become Shorts with subtitles; empty uses the newest stream of your accounts.</div>
       </div>
       <div>
         <h4>Publish</h4>
@@ -2578,7 +2586,7 @@ async function loadSettings() {
   document.querySelectorAll("[name=researchFrom]").forEach(r => r.checked = r.value === (S.research_from || "web"));
   document.querySelectorAll("[name=pictures]").forEach(r => r.checked = r.value === (S.pictures || "libraries")); F("picture_style").value = S.picture_style || "";
   F("clip_sources").value = (S.clip_sources || []).join("\n"); F("clip_strip_voice").checked = !!S.clip_strip_voice;
-  F("clip_find").value = S.clip_find || "shorts"; F("clip_days").value = S.clip_days || 0; F("clip_fit").value = S.clip_fit || "blur"; F("clip_allow_text").checked = !!S.clip_allow_text;
+  F("clip_mode").value = S.clip_mode || ""; F("subtitle_lang").value = S.subtitle_lang || ""; F("clip_find").value = S.clip_find || "shorts"; F("clip_days").value = S.clip_days || 0; F("clip_fit").value = S.clip_fit || "blur"; F("clip_allow_text").checked = !!S.clip_allow_text;
   sampleState(j.voice_sample);
   if (!j.clone_ready) document.querySelector("[name=vEngine][value=clone]").disabled = true;
   syncEngine();
@@ -2629,7 +2637,7 @@ function collect() {
     say: Object.fromEntries(F("say").value.split("\n").map(l => l.split("=").map(x => x.trim())).filter(p => p.length === 2 && p[0] && p[1])),
     music_volume: +F("music_volume").value, voice_engine: document.querySelector("[name=vEngine]:checked")?.value || "kokoro", edge_voice: $("#edgeSel").value || S.edge_voice,
     clone_consent: $("#cloneConsent").checked, mode: document.querySelector("[name=mode]:checked")?.value || "auto", shape: document.querySelector("[name=shapeDef]:checked")?.value || "short", video_type: document.querySelector("[name=vtype]:checked")?.value || "explainer", research_from: document.querySelector("[name=researchFrom]:checked")?.value || "web",
-    pictures: document.querySelector("[name=pictures]:checked")?.value || "libraries", picture_style: F("picture_style").value, clip_strip_voice: F("clip_strip_voice").checked, clip_find: F("clip_find").value, clip_days: +F("clip_days").value, clip_fit: F("clip_fit").value, clip_allow_text: F("clip_allow_text").checked, clip_sources: F("clip_sources").value.split("\n").map(x => x.trim()).filter(Boolean),
+    pictures: document.querySelector("[name=pictures]:checked")?.value || "libraries", picture_style: F("picture_style").value, clip_strip_voice: F("clip_strip_voice").checked, clip_mode: F("clip_mode").value, subtitle_lang: F("subtitle_lang").value, clip_find: F("clip_find").value, clip_days: +F("clip_days").value, clip_fit: F("clip_fit").value, clip_allow_text: F("clip_allow_text").checked, clip_sources: F("clip_sources").value.split("\n").map(x => x.trim()).filter(Boolean),
     topics: F("topics").value.split(",").map(x => x.trim()).filter(Boolean), idea_source: document.querySelector("[name=ideaSrc]:checked")?.value || "mix", min_score: +F("min_score").value, max_seconds: +F("max_seconds").value, long_seconds: +F("long_seconds").value || 600, quiz_think: +F("quiz_think").value || 3, llm: $("#llmSel").value, gemini_model: $("#gemSel").value, claude_model: $("#clSel").value,
     ...Object.fromEntries([...document.querySelectorAll("[data-provmodel]")].map(x => [x.dataset.provmodel + "_model", x.value])),
     ai: document.querySelector("[name=aiPick]:checked")?.value || "local", publish_to: [...document.querySelectorAll("[data-pub]:checked")].map(c => c.dataset.pub),

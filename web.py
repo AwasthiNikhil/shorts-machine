@@ -10,7 +10,7 @@ from pathlib import Path
 import rw
 
 ALLOWED = {"run", "add", "download", "connect", "discover", "upload", "unpublish", "rerender", "log", "score", "selftest", "preview", "voicetest",
-           "auto", "publishnext", "pingtest", "schedule", "clips", "clipadd", "pull", "imagemodel", "copyto", "shortsfrom", "export", "import"}
+           "auto", "publishnext", "pingtest", "schedule", "clips", "clipadd", "pull", "imagemodel", "copyto", "shortsfrom", "export", "import", "moments", "streamshorts"}
 HHMM = re.compile(r"^([01]\d|2[0-3]):[0-5]\d$")
 BRAND_FILE = rw.BRAND_FILE
 HEX = re.compile(r"^#[0-9a-fA-F]{6}$")
@@ -80,6 +80,10 @@ def save_brand(new):
         b["say"] = {str(k).strip()[:60]: str(v).strip()[:80] for k, v in list(new["say"].items())[:200] if str(k).strip() and str(v).strip()}
     if "clip_strip_voice" in new:
         b["clip_strip_voice"] = bool(new["clip_strip_voice"])
+    if new.get("clip_mode") in ("", "moments"):
+        b["clip_mode"] = new["clip_mode"]
+    if new.get("subtitle_lang") in ("", "en", "hi", "translate", "off"):
+        b["subtitle_lang"] = new["subtitle_lang"]
     if new.get("clip_find") in ("shorts", "videos"):
         b["clip_find"] = new["clip_find"]
     if "clip_days" in new:
