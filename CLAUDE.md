@@ -67,6 +67,9 @@ the long one has a `video_id` (`full_video_line()`).
 Unpublish (`unpublish()`, `--only youtube,facebook,instagram`, the "Delete from…" panel) deletes from each chosen platform
 (`delete_youtube()`, `delete_meta()`: Graph DELETE; Instagram needs `instagram_manage_contents`) and forgets that post;
 a video still on some platform stays uploaded (out of the Queue), one gone from all returns to the Queue or is deleted.
+Instagram refuses API Reels over ~40 s on new accounts (rupload `ProcessingFailedError`; measured: 40 s ok, 50 s not):
+`post_instagram()` sends the first `IG_LIMIT` s instead (brand `ig_long` "cut", default) or skips it ("skip", a `posts`
+note); `rupload()` retries 3 times, since even short ones are sometimes refused once.
 Scheduled runs (`auto()`): `auto_make()` tries up to `AUTO_TRIES` ideas (a failed one is marked failed, so the next try
 takes another); each run logs `writer_note()` (which AI, and why not the chosen one). Schedulers don't load the shell
 profile, so keys only in `~/.zshrc` are invisible to them (`shell_only_keys()`); `schedule_leftovers()` finds installed

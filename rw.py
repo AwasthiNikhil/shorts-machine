@@ -5738,8 +5738,21 @@ def post_facebook(path, m):
     return {"id": v, "url": f"https://www.facebook.com/reel/{v}"}
 
 
+IG_LIMIT = 40  # seconds: longer Reels sent through the API are refused (ProcessingFailedError) on new accounts; measured 40 ok, 50 not
+
+
 def post_instagram(path, m):
     c = secret(META_FILE)
+    if video_seconds(path) > IG_LIMIT + 0.5:  # brand ig_long: "cut" = its first IG_LIMIT seconds, "skip" = not on Instagram
+        if BRAND.get("ig_long", "cut") == "skip":
+            return {"id": "", "url": "", "note": f"not posted: longer than {IG_LIMIT} s"}
+        import subprocess, imageio_ffmpeg
+        cut = WORK / str(m["pageid"]) / "instagram.mp4"
+        if subprocess.run([imageio_ffmpeg.get_ffmpeg_exe(), "-y", "-v", "error", "-i", str(path), "-t", str(IG_LIMIT), "-c", "copy",
+                           "-movflags", "+faststart", str(cut)]).returncode:
+            raise RuntimeError("couldn't cut the Instagram copy")
+        print(f"  Instagram takes up to {IG_LIMIT} s from this account: sending the first {IG_LIMIT} s", flush=True)
+        path = cut
     cid = graph(f"{c['ig_id']}/media", c["token"], {"media_type": "REELS", "upload_type": "resumable", "caption": caption(m)})["id"]
     rupload(f"https://rupload.facebook.com/ig-api-upload/v27.0/{cid}", c["token"], path)
     for _ in range(30):  # Instagram processes the video before it can be published (Meta: poll for up to 5 minutes)
