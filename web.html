@@ -815,8 +815,7 @@ body[data-vtype=clips] [data-for=explainer], body[data-vtype=explainer] [data-fo
             <div class="chead"><b>Facebook &amp; Instagram</b><span class="cstate" id="metaState"></span></div>
             <label class="check use"><input type="checkbox" data-pub="facebook"> Publish to the Facebook Page <span class="hint" style="margin:0">· as a public Reel (90 s max)</span></label>
             <label class="check use"><input type="checkbox" data-pub="instagram"> Publish to Instagram <span class="hint" style="margin:0">· as a public Reel</span></label>
-            <label style="display:grid;gap:4px;margin:4px 0 0 24px"><span class="hint" style="margin:0">Instagram refuses Reels over 40 seconds sent from apps like this one (new accounts at least; its own app takes longer ones). For longer videos:</span>
-              <select id="igLong"><option value="cut">Post their first 40 seconds to Instagram</option><option value="skip">Don't post them to Instagram</option></select></label>
+            <span class="hint" style="margin:0 0 0 24px">Tried once per video. Instagram often refuses Reels over about 40 seconds sent from apps like this one (new accounts at least); those are posted everywhere else and marked "not posted" for Instagram.</span>
             <div class="hint" id="metaStatus"></div>
             <details id="metaHelp"><summary class="hint" style="cursor:pointer">How to connect (about 10 minutes, once)</summary>
               <ol class="hint" style="margin:8px 0 0;padding-left:18px;display:grid;gap:4px">
@@ -2642,7 +2641,7 @@ function collect() {
     pictures: document.querySelector("[name=pictures]:checked")?.value || "libraries", picture_style: F("picture_style").value, clip_strip_voice: F("clip_strip_voice").checked, clip_mode: F("clip_mode").value, subtitle_lang: F("subtitle_lang").value, clip_find: F("clip_find").value, clip_days: +F("clip_days").value, clip_fit: F("clip_fit").value, clip_allow_text: F("clip_allow_text").checked, clip_sources: F("clip_sources").value.split("\n").map(x => x.trim()).filter(Boolean),
     topics: F("topics").value.split(",").map(x => x.trim()).filter(Boolean), idea_source: document.querySelector("[name=ideaSrc]:checked")?.value || "mix", min_score: +F("min_score").value, max_seconds: +F("max_seconds").value, long_seconds: +F("long_seconds").value || 600, quiz_think: +F("quiz_think").value || 3, llm: $("#llmSel").value, gemini_model: $("#gemSel").value, claude_model: $("#clSel").value,
     ...Object.fromEntries([...document.querySelectorAll("[data-provmodel]")].map(x => [x.dataset.provmodel + "_model", x.value])),
-    ai: document.querySelector("[name=aiPick]:checked")?.value || "local", publish_to: [...document.querySelectorAll("[data-pub]:checked")].map(c => c.dataset.pub), ig_long: $("#igLong").value,
+    ai: document.querySelector("[name=aiPick]:checked")?.value || "local", publish_to: [...document.querySelectorAll("[data-pub]:checked")].map(c => c.dataset.pub),
     prompts: Object.fromEntries([...document.querySelectorAll("[data-prompt]")].map(t => [t.dataset.prompt, t.value])),
     fonts: {...S.fonts, display_weight: F("display_weight").value}};
   readSchedule();
@@ -2738,7 +2737,6 @@ function renderConnectors(j) {
   });
   const pub = j.publish, on = S.publish_to || j.publish_to;
   document.querySelectorAll("[data-pub]").forEach(cb => { cb.checked = on.includes(cb.dataset.pub); cb.disabled = pub[cb.dataset.pub] !== "connected" && !cb.checked; });
-  $("#igLong").value = S.ig_long || "cut";
   STATE($("#ytState"), {none: "Not set up", client: "Not connected", connected: "Connected"}[pub.youtube], {client: "warn", connected: "ok"}[pub.youtube]);
   $("#ytStatus").innerHTML = {none: "Add your OAuth client file (steps below).",
     client: "Client file added. Click <b>Connect YouTube</b> and sign in with the account that owns your channel.",

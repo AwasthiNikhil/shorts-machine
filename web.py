@@ -106,8 +106,6 @@ def save_brand(new):
         b["shape"] = new["shape"]
     if new.get("mode") in ("auto", "manual"):
         b["mode"] = new["mode"]
-    if new.get("ig_long") in ("cut", "skip"):
-        b["ig_long"] = new["ig_long"]
     if "publish_to" in new:
         b["publish_to"] = [x for x in rw.PLATFORMS if x in new["publish_to"]]
     if "ai" in new:
